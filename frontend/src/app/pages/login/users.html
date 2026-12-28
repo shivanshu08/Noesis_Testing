@@ -58,8 +58,13 @@
       <div class="search-field">
         <p-inputgroup>
           <p-inputgroup-addon><i class="pi pi-search"></i></p-inputgroup-addon>
-          <input type="text" pInputText placeholder="Search by name, email, or username..." (input)="dt.filterGlobal($any($event.target).value, 'contains')" />
+          <input type="text" pInputText placeholder="Search by name, email, or username..." [ngModel]="search()" (ngModelChange)="search.set($event)" />
         </p-inputgroup>
+      </div>
+      <div class="review-filters">
+        <p-select [options]="[{label:'All applications',value:'all'},...platforms.map(p=>({label:p.label,value:p.id}))]" [ngModel]="appFilter()" (ngModelChange)="appFilter.set($event)" optionLabel="label" optionValue="value" placeholder="Application" appendTo="body"></p-select>
+        <p-select [options]="[{label:'All roles',value:'all'},...roles]" [ngModel]="roleFilter()" (ngModelChange)="roleFilter.set($event)" optionLabel="label" optionValue="value" placeholder="Role" appendTo="body"></p-select>
+        <p-select [options]="[{label:'All account activity',value:'all'},{label:'Locked accounts',value:'locked'},{label:'Disabled accounts',value:'disabled'},{label:'Never signed in',value:'never'},{label:'Inactive 30+ days',value:'inactive30'}]" [ngModel]="activityFilter()" (ngModelChange)="activityFilter.set($event)" optionLabel="label" optionValue="value" placeholder="Activity" appendTo="body"></p-select>
       </div>
       <div class="quick-filters">
         <p-button [text]="true" severity="secondary" label="Refresh" icon="pi pi-refresh" (onClick)="loadUsers()" size="small"></p-button>
@@ -70,7 +75,7 @@
 
   <!-- Users Table Card -->
   <div class="table-container shadow-sm">
-    <p-table #dt [value]="users()" [loading]="loading()" responsiveLayout="scroll" [rows]="10" [paginator]="true" 
+    <p-table #dt [value]="filteredUsers()" [loading]="loading()" responsiveLayout="scroll" [rows]="10" [paginator]="true"
              [rowsPerPageOptions]="[10,25,50]" styleClass="p-datatable-modern"
              [globalFilterFields]="['username', 'full_name', 'email']">
       <ng-template pTemplate="header">
@@ -146,6 +151,8 @@
                   (onClick)="toggleUserLock(user)"
                   [pTooltip]="user.is_locked ? 'Unlock User' : 'Lock User'">
                 </p-button>
+                <p-button icon="pi pi-envelope" [rounded]="true" [text]="true" severity="secondary" (onClick)="sendInvite(user)" pTooltip="Send setup or password reset email"></p-button>
+                <p-button icon="pi pi-history" [rounded]="true" [text]="true" severity="secondary" (onClick)="openHistory(user)" pTooltip="View account change history"></p-button>
                 <p-button icon="pi pi-user-edit" [rounded]="true" [text]="true" severity="info" (onClick)="editUser(user)" pTooltip="Edit User"></p-button>
                 <p-button icon="pi pi-trash" [rounded]="true" [text]="true" severity="danger" (onClick)="deleteUser(user)" pTooltip="Delete User"></p-button>
             </div>
@@ -228,18 +235,15 @@
               <p-checkbox [inputId]="'access-' + platform.id" [binary]="true" [ngModel]="hasPlatform(platform.id)" (ngModelChange)="togglePlatform(platform.id, $event)" />
               <i [class]="'pi ' + platform.icon" aria-hidden="true"></i>
               <span>{{platform.label}}</span>
+              @if (hasPlatform(platform.id)) {
+                <p-select [options]="roles" [ngModel]="userForm.applicationRoles?.[platform.id] || userForm.role" (ngModelChange)="setApplicationRole(platform.id,$event)" optionLabel="label" optionValue="value" (click)="$event.stopPropagation()" appendTo="body" aria-label="Application role"></p-select>
+              }
             </label>
           }
         </div>
         <small class="text-muted mt-1 block">Select the applications this user can open from My Apps.</small>
       </fieldset>
-      @if (!isEdit) {
-        <div class="form-field">
-          <label>Initial Password</label>
-          <p-password [(ngModel)]="userForm.password" [toggleMask]="true" placeholder="Enter secure password" 
-                      styleClass="w-full" inputStyleClass="w-full"></p-password>
-        </div>
-      }
+      @if (!isEdit) { <div class="form-field full invite-note"><i class="pi pi-envelope"></i><span>We’ll email a secure, 24-hour setup link so the user can choose their own password.</span></div> }
 
       <div class="form-field full mt-3">
         <div class="status-toggle-card">
@@ -261,5 +265,13 @@
         <p-button label="Confirm & Save" icon="pi pi-check" severity="primary" [loading]="saving()" (onClick)="saveUser()" class="save-btn"></p-button>
     </div>
   </ng-template>
+</p-dialog>
+
+<p-dialog [(visible)]="historyDialog" [header]="'Account history · ' + historyUser" [modal]="true" [style]="{width:'680px',maxWidth:'95vw'}" [draggable]="false" [resizable]="false">
+  <div class="user-history-list">
+    @if (historyLoading()) { <div class="history-loading"><i class="pi pi-spin pi-spinner"></i> Loading history…</div> }
+    @else if (!history().length) { <div class="history-empty">No account changes recorded yet.</div> }
+    @else { @for (entry of history(); track entry.id) { <article class="history-entry"><span class="history-icon"><i class="pi pi-shield"></i></span><div><strong>{{entry.action}}</strong><p>{{entry.message}}</p><small>{{entry.username}} · {{entry.timestamp | date:'medium'}}</small></div></article> } }
+  </div>
 </p-dialog>
 

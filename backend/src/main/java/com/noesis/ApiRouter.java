@@ -26,11 +26,16 @@ class ApiRouter extends GatewayFeature {
       }
 
       if (method.equals("POST") && path.equals("/api/auth/login")) {
+        ensureUserSetup();
         login(ex);
         return;
       }
       if (method.equals("POST") && path.equals("/api/auth/forgot-password")) {
-        forgot(ex);
+        requestSetup(ex);
+        return;
+      }
+      if (method.equals("POST") && path.equals("/api/auth/complete-setup")) {
+        completeSetup(ex);
         return;
       }
 
@@ -70,6 +75,8 @@ class ApiRouter extends GatewayFeature {
       else if (path.equals("/api/users") && method.equals("POST")) createUser(ex, auth);
       else if (match(path, "/api/users/(\\d+)") && method.equals("PUT")) updateUser(ex, auth, id(path));
       else if (match(path, "/api/users/(\\d+)/lock") && method.equals("PUT")) lockUser(ex, auth, id(path));
+      else if (match(path, "/api/users/(\\d+)/history") && method.equals("GET")) userHistory(ex, auth, id(path));
+      else if (match(path, "/api/users/(\\d+)/invite") && method.equals("POST")) inviteUser(ex, auth, id(path));
       else if (match(path, "/api/users/(\\d+)") && method.equals("DELETE")) deleteUser(ex, auth, id(path));
       else if (path.equals("/api/scripts") && method.equals("GET")) scripts(ex, auth, query);
       else if (path.equals("/api/scripts/targets") && method.equals("GET")) targets(ex);

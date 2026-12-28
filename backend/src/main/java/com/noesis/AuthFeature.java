@@ -35,6 +35,7 @@ class AuthFeature extends BackendSupport {
       int left = 3 - failed;
       throw new ApiException(401, "Invalid credentials. " + left + " attempt" + (left == 1 ? "" : "s") + " remaining before lock.");
     }
+    if (Boolean.TRUE.equals(user.get("passwordSetupRequired"))) throw new ApiException(403, "Complete the password setup from the link sent to your email before signing in.");
     if (Boolean.TRUE.equals(user.get("mfaEnabled"))) {
       String code = str(body.get("mfaCode"));
       if (code.isBlank()) throw new ApiException(428, "Multi-factor authentication code required.");
@@ -42,13 +43,19 @@ class AuthFeature extends BackendSupport {
     }
     if (!platform.isBlank() && !hasPlatformAccess(intValue(user.get("id"), 0), platform, environment))
       throw new ApiException(403, "You do not have access to this application in the selected environment.");
+    String sessionRole = str(user.get("role"));
+    if (!platform.isBlank()) {
+      Map<String,Object> entitlement=db.one("SELECT platform_role FROM platform_entitlements WHERE user_id=? AND platform_id=? AND (expires_at IS NULL OR expires_at>NOW())",user.get("id"),platform);
+      if(entitlement!=null && !str(entitlement.get("platformRole")).isBlank()) sessionRole=str(entitlement.get("platformRole"));
+    }
     db.update("UPDATE users SET last_login = NOW(), failed_login_attempts = 0, unlocked_at = NULL, unlocked_by = NULL WHERE id = ?", user.get("id"));
     Map<String, Object> publicUser = userDto(user);
+    publicUser.put("role",sessionRole);
     publicUser.put("platformAccess", effectivePlatforms(intValue(user.get("id"), 0)));
     if ("tester".equals(user.get("role"))) {
       publicUser.put("assignedScriptCount", intValue(db.one("SELECT COUNT(*)::int AS count FROM script_assignments WHERE user_id = ?", user.get("id")).get("count"), 0));
     }
-    send(ex, 200, Map.of("token", jwt.create(intValue(user.get("id"), 0), str(user.get("role")), platform, environment), "user", publicUser, "platform", platform, "environment", environment));
+    send(ex, 200, Map.of("token", jwt.create(intValue(user.get("id"), 0), sessionRole, platform, environment), "user", publicUser, "platform", platform, "environment", environment));
   }
 
   protected void me(HttpExchange ex, Auth auth) throws IOException, SQLException {
@@ -76,11 +83,11 @@ class AuthFeature extends BackendSupport {
     Map<String, Object> body = body(ex);
     String current = str(body.get("currentPassword"));
     String next = str(body.get("newPassword"));
-    if (current.isBlank() || next.length() < 6) throw new ApiException(400, "Valid current and new password required (min 6 chars).");
+    if (current.isBlank() || next.length() < 8) throw new ApiException(400, "Valid current and new password required (min 8 chars).");
     Map<String, Object> user = db.one("SELECT password_hash FROM users WHERE id = ?", auth.userId);
     if (user == null) throw new ApiException(404, "User not found.");
     if (!BCrypt.checkpw(current, str(user.get("passwordHash")))) throw new ApiException(401, "Current password is incorrect.");
-    db.update("UPDATE users SET password_hash = ? WHERE id = ?", BCrypt.hashpw(next, BCrypt.gensalt(12)), auth.userId);
+    db.update("UPDATE users SET password_hash = ?, password_setup_required=FALSE WHERE id = ?", BCrypt.hashpw(next, BCrypt.gensalt(12)), auth.userId);
     send(ex, 200, message("Password changed successfully."));
   }
 

@@ -1,4 +1,4 @@
-import { Component, OnInit, signal } from '@angular/core';
+import { Component, OnInit, signal, computed } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { HttpClient, HttpHeaders } from '@angular/common/http';
@@ -45,6 +45,21 @@ export class Users implements OnInit {
   totalScripts = signal(0);
   activeCount = signal(0);
   lockedCount = signal(0);
+  search = signal('');
+  appFilter = signal('all');
+  roleFilter = signal('all');
+  activityFilter = signal('all');
+  historyDialog = false;
+  historyUser = '';
+  history = signal<any[]>([]);
+  historyLoading = signal(false);
+  filteredUsers = computed(() => {
+    const term=this.search().trim().toLowerCase(), app=this.appFilter(), role=this.roleFilter(), activity=this.activityFilter();
+    return this.users().filter(u => (!term || [u.username,u.full_name,u.email].some(v=>String(v||'').toLowerCase().includes(term)))
+      && (app==='all' || (u.platformAccess||[]).includes(app))
+      && (role==='all' || u.role===role || Object.values(u.applicationRoles||{}).includes(role))
+      && (activity==='all' || (activity==='locked' ? u.is_locked : activity==='disabled' ? !u.is_active : activity==='never' ? !u.last_login : activity==='inactive30' ? this.daysSince(u.last_login)>=30 : true)));
+  });
 
   readonly platforms: { id: PlatformId; label: string; icon: string }[] = [
     { id: 'test-automation', label: 'Test Automation', icon: 'pi-bolt' },
@@ -86,7 +101,8 @@ export class Users implements OnInit {
           run_count: user.run_count ?? user.runCount ?? 0,
           suites_created: user.suites_created ?? user.suitesCreated ?? 0,
           scripts_registered: user.scripts_registered ?? user.scriptsRegistered ?? 0,
-          platformAccess: user.platformAccess ?? user.platform_access ?? []
+          platformAccess: user.platformAccess ?? user.platform_access ?? [],
+          applicationRoles: user.application_roles ?? user.applicationRoles ?? {}
         }));
         this.users.set(users);
         
@@ -107,13 +123,13 @@ export class Users implements OnInit {
   }
 
   openNew() {
-    this.userForm = { role: 'tester', isActive: true, avatarUrl: '', platformAccess: [] };
+    this.userForm = { role: 'tester', isActive: true, avatarUrl: '', platformAccess: [], applicationRoles: {}, sendInvite: true };
     this.isEdit = false;
     this.userDialog = true;
   }
 
   editUser(user: any) {
-    this.userForm = { ...user, fullName: user.full_name, isActive: user.is_active, avatarUrl: user.avatar_url, platformAccess: [...user.platformAccess] };
+    this.userForm = { ...user, fullName: user.full_name, isActive: user.is_active, avatarUrl: user.avatar_url, platformAccess: [...user.platformAccess], applicationRoles: {...(user.applicationRoles||{})} };
     this.isEdit = true;
     this.userDialog = true;
   }
@@ -157,6 +173,20 @@ export class Users implements OnInit {
   togglePlatform(id: PlatformId, enabled: boolean) {
     const current: PlatformId[] = this.userForm.platformAccess || [];
     this.userForm.platformAccess = enabled ? [...new Set([...current, id])] : current.filter(value => value !== id);
+    const roles={...(this.userForm.applicationRoles||{})};
+    if(enabled && !roles[id]) roles[id]=this.userForm.role||'tester';
+    if(!enabled) delete roles[id];
+    this.userForm.applicationRoles=roles;
+  }
+
+  setApplicationRole(id: PlatformId, role: string) { this.userForm.applicationRoles={...(this.userForm.applicationRoles||{}),[id]:role}; }
+  daysSince(date: string | null): number { return date ? Math.floor((Date.now()-new Date(date).getTime())/86400000) : 99999; }
+  openHistory(user:any) {
+    this.historyUser=user.full_name||user.username; this.historyDialog=true; this.historyLoading.set(true); this.history.set([]);
+    this.http.get<any[]>(`${this.apiUrl}/${user.id}/history`,{headers:this.getHeaders()}).pipe(finalize(()=>this.historyLoading.set(false))).subscribe({next:d=>this.history.set(d),error:()=>this.messageService.add({severity:'error',summary:'Error',detail:'Could not load user history.'})});
+  }
+  sendInvite(user:any) {
+    this.http.post(`${this.apiUrl}/${user.id}/invite`,{}, {headers:this.getHeaders()}).subscribe({next:()=>this.messageService.add({severity:'success',summary:'Email sent',detail:`Account setup link sent to ${user.email}.`}),error:e=>this.messageService.add({severity:'error',summary:'Email not sent',detail:e.error?.error||'Could not send account email.'})});
   }
 
   platformLabel(id: string): string { return this.platforms.find(platform => platform.id === id)?.label || id; }

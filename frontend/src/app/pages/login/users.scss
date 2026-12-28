@@ -86,6 +86,9 @@
     justify-content: space-between;
     align-items: center;
     gap: 16px;
+
+    .review-filters { display:flex; flex-wrap:wrap; gap:8px; flex:1; }
+    .review-filters p-select { min-width:155px; flex:1; }
     
     .search-field {
       flex: 1;
@@ -98,6 +101,18 @@
       gap: 12px;
     }
   }
+
+  .invite-note { display:flex; align-items:center; gap:10px; padding:12px 14px; border:1px solid #dbe7ff; border-radius:10px; color:#385b91; background:#f5f8ff; font-size:13px; }
+  .invite-note i { color:#3478f6; }
+  .platform-access-option { flex-wrap:wrap; }
+  .platform-access-option p-select { width:100%; margin-left:28px; }
+  .user-history-list { max-height:55vh; overflow:auto; }
+  .history-entry { display:flex; gap:12px; padding:14px 2px; border-bottom:1px solid #edf0f5; }
+  .history-icon { flex:0 0 32px; height:32px; border-radius:50%; display:grid; place-items:center; color:#356fe8; background:#edf3ff; }
+  .history-entry strong { font-size:14px; }
+  .history-entry p { margin:4px 0; color:#52647e; }
+  .history-entry small { color:#8491a5; }
+  .history-empty,.history-loading { padding:28px; text-align:center; color:#728098; }
 
   .ml-2 { margin-left: 0.5rem; }
 
