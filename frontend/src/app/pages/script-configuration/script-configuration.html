@@ -200,6 +200,15 @@
             <div class="editor-actions">
               @if (auth.canEdit()) {
                 <p-button
+                  label="Validate"
+                  icon="pi pi-check-circle"
+                  severity="secondary"
+                  [outlined]="true"
+                  [loading]="validating()"
+                  [disabled]="editorLoading() || editorSaving() || validating()"
+                  (onClick)="validateScenario()"
+                />
+                <p-button
                   label="Revert"
                   icon="pi pi-undo"
                   severity="secondary"
@@ -219,12 +228,13 @@
             </div>
           </div>
 
+          <app-validation-issues [issues]="validationIssues()" />
 
           <p class="editor-hint">Click inside the editor area to open full-screen editing mode.</p>
           <textarea
             class="editor-textarea editor-preview-textarea"
             [ngModel]="editorContent()"
-            (ngModelChange)="editorContent.set($event)"
+            (ngModelChange)="updateEditorContent($event)"
             [disabled]="editorLoading() || editorSaving() || !auth.canEdit()"
             (click)="openEditorFullscreen()"
             spellcheck="false"
@@ -434,6 +444,16 @@
           <div class="editor-fullscreen-actions">
             <p-button
               *ngIf="auth.canEdit()"
+              label="Validate"
+              icon="pi pi-check-circle"
+              severity="secondary"
+              [outlined]="true"
+              [loading]="validating()"
+              [disabled]="editorLoading() || editorSaving() || validating()"
+              (onClick)="validateScenario()"
+            />
+            <p-button
+              *ngIf="auth.canEdit()"
               label="Revert"
               icon="pi pi-undo"
               severity="secondary"
@@ -460,10 +480,11 @@
           </div>
         </header>
 
+        <app-validation-issues [issues]="validationIssues()" />
         <textarea
           class="editor-fullscreen-textarea"
           [ngModel]="editorContent()"
-          (ngModelChange)="editorContent.set($event)"
+          (ngModelChange)="updateEditorContent($event)"
           [disabled]="editorLoading() || editorSaving() || !auth.canEdit()"
           spellcheck="false"
         ></textarea>

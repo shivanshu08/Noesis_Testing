@@ -384,29 +384,47 @@ class BackendSupport {
   }
   protected ScriptExecutionPlan resolveScriptExecutionPlan(List<Integer> requested) throws SQLException {
     List<Integer> normalized = requested.stream().filter(id -> id != null && id > 0).distinct().toList();
-    if (normalized.isEmpty()) return new ScriptExecutionPlan(List.of(), List.of(), List.of(), null);
+    return resolveScriptExecutionPlan(normalized, Map.of());
+  }
+
+  protected ScriptExecutionPlan resolveScriptExecutionPlan(List<Integer> normalized, Map<Integer,List<Integer>> runPlan) throws SQLException {
+    Map<Integer,List<Integer>> dependencies = new LinkedHashMap<>();
+    for (var row : db.rows("SELECT script_id, dependency_script_id FROM script_dependencies ORDER BY script_id, dependency_script_id")) {
+      dependencies.computeIfAbsent(intValue(row.get("scriptId"), 0), ignored -> new ArrayList<>())
+          .add(intValue(row.get("dependencyScriptId"), 0));
+    }
+    runPlan.forEach((id, prereqs) -> {
+      var combined = new LinkedHashSet<>(prereqs);
+      combined.addAll(dependencies.getOrDefault(id, List.of()));
+      dependencies.put(id, List.copyOf(combined));
+    });
+    Set<Integer> active = new LinkedHashSet<>();
+    for (var row : db.rows("SELECT id FROM scripts WHERE is_active")) active.add(intValue(row.get("id"), 0));
     LinkedHashSet<Integer> ordered = new LinkedHashSet<>();
     LinkedHashSet<Integer> missing = new LinkedHashSet<>();
     List<Integer> stack = new ArrayList<>();
-    for (Integer id : normalized) resolveScriptDependencies(id, ordered, missing, stack);
-    if (!missing.isEmpty()) return new ScriptExecutionPlan(normalized, List.of(), new ArrayList<>(missing), null);
-    List<Integer> autoIncluded = ordered.stream().filter(id -> !normalized.contains(id)).toList();
-    return new ScriptExecutionPlan(new ArrayList<>(ordered), autoIncluded, List.of(), null);
+    for (Integer id : normalized) resolveScriptDependencies(id, ordered, missing, stack, dependencies, active);
+    if (!missing.isEmpty()) return new ScriptExecutionPlan(normalized, List.of(), new ArrayList<>(missing), Map.of());
+    Set<Integer> requestedIds = new LinkedHashSet<>(normalized);
+    List<Integer> autoIncluded = ordered.stream().filter(id -> !requestedIds.contains(id)).toList();
+    Map<Integer,List<Integer>> selectedDependencies = new LinkedHashMap<>();
+    ordered.forEach(id -> selectedDependencies.put(id, dependencies.getOrDefault(id, List.of())));
+    return new ScriptExecutionPlan(new ArrayList<>(ordered), autoIncluded, List.of(), selectedDependencies);
   }
-  protected void resolveScriptDependencies(Integer id, LinkedHashSet<Integer> ordered, LinkedHashSet<Integer> missing, List<Integer> stack) throws SQLException {
-    if (id == null || id <= 0 || ordered.contains(id)) return;
+  private void resolveScriptDependencies(Integer id, LinkedHashSet<Integer> ordered, LinkedHashSet<Integer> missing,
+      List<Integer> stack, Map<Integer,List<Integer>> dependencies, Set<Integer> active) {
+    if (id == null || ordered.contains(id)) return;
     if (stack.contains(id)) {
       List<Integer> cycle = new ArrayList<>(stack.subList(stack.indexOf(id), stack.size()));
       cycle.add(id);
       throw new ApiException(400, "Circular script dependency detected. Path: " + cycle);
     }
-    Map<String, Object> script = db.one("SELECT id FROM scripts WHERE id = ? AND is_active = TRUE", id);
-    if (script == null) {
+    if (!active.contains(id)) {
       missing.add(id);
       return;
     }
     stack.add(id);
-    for (Integer dep : dependencyIds(id)) resolveScriptDependencies(dep, ordered, missing, stack);
+    for (Integer dep : dependencies.getOrDefault(id, List.of())) resolveScriptDependencies(dep, ordered, missing, stack, dependencies, active);
     stack.remove(stack.size() - 1);
     ordered.add(id);
   }
@@ -586,17 +604,17 @@ class BackendSupport {
     final List<Integer> orderedScriptIds;
     final List<Integer> autoIncludedDependencyIds;
     final List<Integer> missingScriptIds;
-    final List<Integer> cyclePath;
+    final Map<Integer,List<Integer>> dependencies;
 
-    ScriptExecutionPlan(List<Integer> orderedScriptIds, List<Integer> autoIncludedDependencyIds, List<Integer> missingScriptIds, List<Integer> cyclePath) {
+    ScriptExecutionPlan(List<Integer> orderedScriptIds, List<Integer> autoIncludedDependencyIds, List<Integer> missingScriptIds, Map<Integer,List<Integer>> dependencies) {
       this.orderedScriptIds = orderedScriptIds;
       this.autoIncludedDependencyIds = autoIncludedDependencyIds;
       this.missingScriptIds = missingScriptIds;
-      this.cyclePath = cyclePath;
+      this.dependencies = dependencies;
     }
   }
 
-  static final class ApiException extends RuntimeException {
+  static class ApiException extends RuntimeException {
     final int status;
     ApiException(int status, String message) { super(message); this.status = status; }
   }

@@ -11,6 +11,9 @@ export async function load(url, context, nextLoad) {
   const marker = 'const currentModulePath =';
   if (!source.includes(marker)) throw new Error('Unsupported Noesis YAML runner entry point');
   const adapter = JSON.stringify(new URL('./checkpoints.mjs', import.meta.url).href);
-  return { ...result, source: source.replace(marker, () =>
-    'import { attachStudio } from ' + adapter + ';\nattachStudio(YamlTestRunner);\n' + marker) };
+  const instrumented = source
+    .replaceAll('this.trackApplicationTabs(context);', 'await this.managerStartTrace(context);\n      this.trackApplicationTabs(context);')
+    .replace('const context = this.page?.context();', 'await this.managerFinishTrace();\n      const context = this.page?.context();')
+    .replace(marker, () => 'import { attachStudio } from ' + adapter + ';\nattachStudio(YamlTestRunner);\n' + marker);
+  return { ...result, source: instrumented };
 }

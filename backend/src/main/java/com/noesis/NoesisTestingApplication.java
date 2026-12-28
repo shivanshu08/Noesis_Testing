@@ -15,6 +15,9 @@ public class NoesisTestingApplication extends ApiRouter {
     ensureGatewaySchema();
     MasterAccount.bootstrap(env);
     db.update("ALTER TABLE scheduled_runs ADD COLUMN IF NOT EXISTS playwright_options JSONB");
+    db.update("ALTER TABLE execution_results ADD COLUMN IF NOT EXISTS blocked_by_script_id INT REFERENCES scripts(id) ON DELETE SET NULL");
+    db.update("ALTER TABLE execution_results ADD COLUMN IF NOT EXISTS failure_details JSONB");
+    db.update("ALTER TABLE execution_results ADD COLUMN IF NOT EXISTS yaml_hash TEXT");
     int port = env.intValue("PORT", 3000);
     HttpServer server = HttpServer.create(new InetSocketAddress(port), 0);
     server.createContext("/", this::handle);

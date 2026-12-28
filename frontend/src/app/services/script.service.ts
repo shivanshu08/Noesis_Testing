@@ -9,6 +9,7 @@ import {
   ScriptConfigurationFileContent,
   ScriptConfigurationChangeLog,
   ScriptConfigurationChangeLogDetail,
+  ScenarioValidationIssue,
   UserAssignments,
 } from '../models/interfaces';
 
@@ -42,6 +43,10 @@ export class ScriptService {
 
   getScriptConfiguration(id: number): Observable<ScriptConfigurationDetail> {
     return this.http.get<ScriptConfigurationDetail>(`${this.apiUrl}/${id}/configuration`);
+  }
+
+  validateScenario(id: number, draft: {path?: string; content?: string}): Observable<{valid: boolean; issues: ScenarioValidationIssue[]}> {
+    return this.http.post<{valid: boolean; issues: ScenarioValidationIssue[]}>(`${this.apiUrl}/${id}/configuration/validate`, draft);
   }
 
   getScriptConfigurationFileContent(scriptId: number, filePath: string): Observable<ScriptConfigurationFileContent> {

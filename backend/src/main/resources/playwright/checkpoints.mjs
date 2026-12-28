@@ -13,6 +13,54 @@ export function attachStudio(Runner) {
   let baseline = yaml.load(readFileSync(sourceFile, 'utf8'));
   const dispatch = Runner.prototype.runStep;
   if (typeof dispatch !== 'function') throw new Error('Noesis runner step boundary is unavailable');
+  const record = Runner.prototype.recordResult;
+  const traceContexts = new WeakMap();
+  const recordedFailure = new WeakSet();
+
+  function saveFailure(runner, detail) {
+    if (recordedFailure.has(runner)) return;
+    const redact = text => String(runner.redact?.(String(text ?? '')) ?? text ?? '').slice(0, 3000);
+    try {
+      writeFileSync(join(directory, 'failure.json'), JSON.stringify({
+        stepId: redact(detail.stepId),
+        stepName: redact(detail.stepName),
+        phase: redact(detail.phase),
+        message: redact(detail.message),
+        screenshot: detail.screenshot,
+      }));
+      recordedFailure.add(runner);
+    } catch { console.warn('Manager could not save the failed step.'); }
+  }
+
+  if (typeof record === 'function') {
+    Runner.prototype.recordResult = function (id, name, status, screenshots, seconds, error, ...rest) {
+      const outcome = record.call(this, id, name, status, screenshots, seconds, error, ...rest);
+      if (status === 'FAILED') {
+        saveFailure(this, { stepId: id, stepName: name, phase: this.currentExecutionPhase, message: error, screenshot: screenshots?.at(-1) });
+      }
+      return outcome;
+    };
+  }
+
+  Runner.prototype.managerStartTrace = async function (context) {
+    try {
+      await context.tracing.start({ screenshots: true, snapshots: true, sources: false });
+      traceContexts.set(this, context);
+    } catch { console.warn('Manager could not start the Playwright trace.'); }
+  };
+
+  Runner.prototype.managerFinishTrace = async function () {
+    const context = traceContexts.get(this);
+    if (!context) return;
+    try {
+      if (recordedFailure.has(this) || process.exitCode) {
+        await context.tracing.stop({ path: join(directory, 'trace.zip') });
+      } else {
+        await context.tracing.stop();
+      }
+    } catch { console.warn('Manager could not save the Playwright trace.'); }
+    finally { traceContexts.delete(this); }
+  };
 
   function publish(state) {
     writeFileSync(stateFile + '.tmp', JSON.stringify(state));
@@ -67,6 +115,7 @@ export function attachStudio(Runner) {
       publish(progress('completed'));
       return result;
     } catch (error) {
+      saveFailure(this, { stepName: step.name, phase: 'steps', message: error?.message });
       publish(progress('failed'));
       throw error;
     }

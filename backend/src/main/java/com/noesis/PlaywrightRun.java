@@ -16,14 +16,26 @@ final class PlaywrightRun {
   private final Path root;
   private final Map<String,Object> options;
   private final List<Map<String,Object>> scripts;
+  private final Map<Integer,List<Integer>> dependencies;
   private PlaywrightCheckpoint checkpoint;
   private Process process;
   private boolean stopped;
   private int scriptId;
   private String previousProgress = "";
 
-  PlaywrightRun(ExecutionSupportFeature api,int id,String name,Path root,Map<String,Object> options,List<Map<String,Object>> scripts) {
+  PlaywrightRun(ExecutionSupportFeature api,int id,String name,Path root,Map<String,Object> options,List<Map<String,Object>> scripts,
+      Map<Integer,List<Integer>> dependencies) {
     this.api=api; this.id=id; this.name=name; this.root=root; this.options=options; this.scripts=scripts;
+    this.dependencies = dependencies;
+  }
+
+  static String fingerprint(String source) {
+    try {
+      return HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+          .digest(source.getBytes(StandardCharsets.UTF_8)));
+    } catch (java.security.NoSuchAlgorithmException e) {
+      throw new IllegalStateException(e);
+    }
   }
 
   static Path file(Path root, Map<String,Object> script) throws IOException {
@@ -37,10 +49,25 @@ final class PlaywrightRun {
   }
 
   void execute() {
+    Set<Integer> unsuccessful = new HashSet<>();
     try {
       for(Map<String,Object> script:scripts) {
-        synchronized(api.playwrightControls) { if(stopped) break; }
-        executeScript(script);
+        synchronized(api.playwrightControls) {
+          if(stopped) break;
+          scriptId = ((Number) script.get("id")).intValue();
+          var blocker = dependencies.getOrDefault(scriptId, List.of()).stream().filter(unsuccessful::contains).findFirst();
+          if (blocker.isPresent()) {
+            String reason = "Blocked by prerequisite scenario #" + blocker.get() + ".";
+            api.db.update("""
+                update execution_results set status='skipped',completed_at=now(),blocked_by_script_id=?,error_message=?
+                where run_id=? and script_id=?
+                """, blocker.get(), reason, id, scriptId);
+            api.logExecution(id, "WARN", script.get("name") + ": " + reason);
+            unsuccessful.add(scriptId);
+            continue;
+          }
+        }
+        if (!executeScript(script)) unsuccessful.add(scriptId);
       }
     } catch(Exception e) {
       synchronized(api.playwrightControls) {
@@ -68,29 +95,31 @@ final class PlaywrightRun {
     }
   }
 
-  private void executeScript(Map<String,Object> script) throws Exception {
+  private boolean executeScript(Map<String,Object> script) throws Exception {
     final Process child;
     synchronized(api.playwrightControls) {
-      if(stopped) return;
+      if(stopped) return false;
       scriptId=((Number)script.get("id")).intValue();
       Path path=file(root,script);
       Path runner=root.resolve("dist/src/runtime/yaml-test-runner.js");
       Path archive=api.playwrightReports(id);
       Files.createDirectories(archive);
-      checkpoint=new PlaywrightCheckpoint(runner,path,path.toString(),Files.readString(path),archive,id,(String)options.get("mode"));
+      String yaml = Files.readString(path);
+      checkpoint=new PlaywrightCheckpoint(runner,path,path.toString(),yaml,archive,id,(String)options.get("mode"));
       List<String> command=new ArrayList<>(List.of("node",runner.toString(),root.relativize(path).toString(),(String)options.get("mode")));
       if(Boolean.TRUE.equals(options.get("headless"))) command.add("--headless");
       if(Boolean.TRUE.equals(options.get("continueOnFailure"))) command.add("--continue-on-failure");
       String target=(String)options.get("target");
       if(!target.isEmpty()) {command.add("--target");command.add(target);}
       ProcessBuilder builder=new ProcessBuilder(command).directory(root.toFile()).redirectErrorStream(true);
-      builder.environment().keySet().removeIf(k->k.matches("(?i)(DB_.*|PGPASSWORD|JWT_SECRET|SMTP_PASSWORD|STUDIO_.*|MASTER_PASSWORD|NOESIS_MASTER_PASSWORD)"));
+      PlaywrightPreflight.sanitize(builder);
       String browsersPath = api.env.value("PLAYWRIGHT_BROWSERS_PATH","");
       if(!browsersPath.isBlank()) builder.environment().put("PLAYWRIGHT_BROWSERS_PATH",browsersPath);
       checkpoint.configure(builder);
       metadata(Map.of("activeScriptId",scriptId,"activeScriptName",script.get("name"),"pauseSupported",checkpoint.supported,
           "pauseRequested",false,"checkpoint",Map.of(),"command",String.join(" ",command)));
-      api.db.update("update execution_results set status='running',started_at=now() where run_id=? and script_id=?",id,scriptId);
+      api.db.update("update execution_results set status='running',started_at=now(),yaml_hash=? where run_id=? and script_id=?",
+          fingerprint(yaml),id,scriptId);
       api.logExecution(id,"INFO","Starting Playwright scenario "+script.get("filePath"));
       process=builder.start(); child=process;
       api.activeProcesses.put(id,child); previousProgress="";
@@ -123,19 +152,28 @@ final class PlaywrightRun {
     }
     output.get(30,TimeUnit.SECONDS);
     synchronized(api.playwrightControls) {
-      if(stopped) return;
+      if(stopped) return false;
       publishProgress();
       int exit=child.exitValue();
       String status=exit==0?"passed":"failed";
+      var detail = BackendSupport.JSON.createObjectNode();
+      if (exit != 0) {
+        try { detail = archiveFailure(evidence[0]); }
+        catch(Exception failure){api.logExecution(id,"WARN","Could not archive Playwright failure evidence.");}
+      }
+      String fallback = ExecutionFeature.extractFailureLine(tail.toString().replaceAll("\\x1B\\[[;\\d]*m", ""));
+      String error = detail.path("message").asText();
+      if (error.isBlank()) error = fallback.isBlank() ? "Playwright exited with code " + exit : fallback;
       api.db.update("""
           update execution_results set status=?::result_status,completed_at=now(),
-          duration_ms=(extract(epoch from (now()-started_at))*1000)::bigint,log_output=?,error_message=?
+          duration_ms=(extract(epoch from (now()-started_at))*1000)::bigint,log_output=?,error_message=?,failure_details=?::jsonb
           where run_id=? and script_id=?
-          """,status,tail.toString(),exit==0?null:"Playwright exited with code "+exit,id,scriptId);
+          """,status,tail.toString(),exit==0?null:api.trim(error, 3000),detail.isEmpty()?null:detail.toString(),id,scriptId);
       api.logExecution(id,exit==0?"INFO":"ERROR","Scenario "+script.get("name")+" "+status+" (exit "+exit+")");
       try {archiveEvidence(evidence[0]);}
       catch(Exception e){api.logExecution(id,"WARN","Report archive failed: "+e.getMessage());}
       checkpoint.cleanup(); checkpoint=null; process=null; api.activeProcesses.remove(id);
+      return exit==0;
     }
   }
 
@@ -156,18 +194,53 @@ final class PlaywrightRun {
     return paused;
   }
 
-  private void archiveEvidence(String relative) throws Exception {
-    if(relative==null||!relative.matches("(?:\\./)?evidence/[A-Za-z0-9_-]+")) return;
+  private Path evidenceDirectory(String relative) throws IOException {
+    if(relative==null||!relative.matches("(?:\\./)?evidence/[A-Za-z0-9_-]+")) return null;
     Path dir=root.resolve(relative).normalize();
-    if(!Files.isDirectory(dir,LinkOption.NOFOLLOW_LINKS)||!dir.toRealPath().getParent().equals(root.resolve("evidence"))) return;
+    return Files.isDirectory(dir,LinkOption.NOFOLLOW_LINKS) && dir.toRealPath().getParent().equals(root.resolve("evidence")) ? dir : null;
+  }
+
+  private com.fasterxml.jackson.databind.node.ObjectNode archiveFailure(String relative) throws Exception {
+    var detail = BackendSupport.JSON.createObjectNode();
+    Path failure = checkpoint.directory.resolve("failure.json");
+    if (Files.isRegularFile(failure, LinkOption.NOFOLLOW_LINKS)) {
+      JsonNode captured = BackendSupport.JSON.readTree(failure.toFile());
+      if (captured instanceof com.fasterxml.jackson.databind.node.ObjectNode object) detail = object;
+    }
+    Path trace = checkpoint.directory.resolve("trace.zip");
+    if (Files.isRegularFile(trace, LinkOption.NOFOLLOW_LINKS)) {
+      detail.put("traceArtifactId", archiveFile(trace, "trace.zip", "trace", "application/zip"));
+    }
+    Path dir = evidenceDirectory(relative);
+    String screenshot = detail.path("screenshot").asText();
+    detail.remove("screenshot");
+    if (dir != null && screenshot.matches("(?i)[^/\\\\:]+\\.png")) {
+      Path source = dir.resolve(screenshot);
+      if (Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS)) {
+        detail.put("screenshotArtifactId", archiveFile(source, "failure.png", "failure-screenshot", "image/png"));
+      }
+    }
+    return detail;
+  }
+
+  private int archiveFile(Path source, String file, String type, String mime) throws IOException,SQLException {
+    String storedName=scriptId+"-"+file;
+    Path stored=api.playwrightReports(id).resolve(storedName);
+    Files.copy(source,stored,StandardCopyOption.REPLACE_EXISTING);
+    var row = api.db.one("""
+        insert into execution_artifacts(run_id,script_id,artifact_type,file_name,stored_path,file_size_bytes,mime_type)
+        values(?,?,?,?,?,?,?) returning id
+        """,id,scriptId,type,storedName,stored.toString(),Files.size(stored),mime);
+    return api.intValue(row.get("id"), 0);
+  }
+
+  private void archiveEvidence(String relative) throws Exception {
+    Path dir=evidenceDirectory(relative);
+    if(dir==null) return;
     for(String file:List.of("report.pdf","report.html","test-cases.json","technical-log.txt")) {
       Path source=dir.resolve(file);
       if(!Files.isRegularFile(source,LinkOption.NOFOLLOW_LINKS)) continue;
-      String storedName=scriptId+"-"+file;
-      Path stored=api.playwrightReports(id).resolve(storedName);
-      Files.copy(source,stored,StandardCopyOption.REPLACE_EXISTING);
-      api.db.update("insert into execution_artifacts(run_id,script_id,artifact_type,file_name,stored_path,file_size_bytes,mime_type) values(?,?,?,?,?,?,?)",
-          id,scriptId,file.endsWith(".json")?"json":api.artifactType(source),storedName,stored.toString(),Files.size(stored),api.mimeType(source));
+      archiveFile(source,file,file.endsWith(".json")?"json":api.artifactType(source),api.mimeType(source));
     }
   }
 
@@ -215,10 +288,11 @@ final class PlaywrightRun {
   }
   void resume() throws IOException,SQLException {
     if(checkpoint==null||stopped||process==null||!process.isAlive()) throw new IllegalStateException("No live scenario to resume");
-    checkpoint.resume(Files.readString(checkpoint.scenario));
+    String corrected = Files.readString(checkpoint.scenario);
+    checkpoint.resume(corrected);
     metadata(Map.of("pauseRequested",false));
     api.db.update("update execution_runs set status='running' where id=?",id);
-    api.db.update("update execution_results set status='running' where run_id=? and script_id=?",id,scriptId);
+    api.db.update("update execution_results set status='running',yaml_hash=? where run_id=? and script_id=?",fingerprint(corrected),id,scriptId);
     api.logExecution(id,"INFO","Resumed in the same Playwright browser at the pending step.");
   }
 }

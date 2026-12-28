@@ -19,6 +19,7 @@ import { CheckboxModule } from 'primeng/checkbox';
 import { MessageService } from 'primeng/api';
 import { ExecutionService } from '../../services/execution.service';
 import { ExecutionRun, ExecutionLog, ExecutionArtifact, ExecutionResult } from '../../models/interfaces';
+import { RetryExecutionPlan } from '../../models/interfaces';
 import { AuthService } from '../../services/auth.service';
 import { inferEnvironmentFromUrl } from '../../utils/execution-environment';
 import { toPercentage } from '../../utils/percentage';
@@ -69,6 +70,9 @@ export class RunDetail implements OnInit, OnDestroy {
   readonly filteredResults = signal<ExecutionResult[]>([]);
   readonly filteredLogs = signal<ExecutionLog[]>([]);
   readonly loading = signal(true);
+  readonly retryPlan = signal<RetryExecutionPlan | null>(null);
+  readonly retryLoading = signal(false);
+  readonly retrySubmitting = signal(false);
 
   runId = 0;
   readonly executionRunUrl = `${environment.apiUrl}/execution/run`;
@@ -168,7 +172,7 @@ export class RunDetail implements OnInit, OnDestroy {
 
   get retryableFailedScriptIds(): number[] {
     return Array.from(new Set((this.run()?.results || [])
-      .filter((result) => ['failed', 'error'].includes(this.normalizeStatus(result.status)))
+      .filter((result) => ['failed', 'error'].includes(this.normalizeStatus(result.status)) || result.blockedByScriptId)
       .map((result) => Number(result.scriptId))
       .filter((id) => Number.isInteger(id) && id > 0)));
   }
@@ -275,7 +279,7 @@ export class RunDetail implements OnInit, OnDestroy {
   }
 
   private filterArtifacts(artifacts: ExecutionArtifact[]): ExecutionArtifact[] {
-    const allowedTypes = new Set(['html', 'pdf']);
+    const allowedTypes = new Set(['html', 'pdf', 'trace', 'failure-screenshot']);
     return artifacts.filter((artifact) => {
       const type = String(artifact.artifactType || '').toLowerCase();
       return allowedTypes.has(type);
@@ -412,28 +416,54 @@ export class RunDetail implements OnInit, OnDestroy {
   }
 
   retryFailedScripts(): void {
-    const current = this.run();
-    let failedScriptIds = this.retryableFailedScriptIds;
-    const runStatus = this.normalizeStatus(current?.status);
-
-    if (failedScriptIds.length === 0 && ['failed', 'error'].includes(runStatus)) {
-      failedScriptIds = Array.from(new Set((current?.results || [])
-        .map((result) => Number(result.scriptId))
-        .filter((id) => Number.isInteger(id) && id > 0)));
-    }
-
-    if (failedScriptIds.length === 0) {
-      this.messageService.add({ severity: 'info', summary: 'Nothing to Retry', detail: 'This run has no failed, errored, or retryable script rows.' });
-      return;
-    }
-
-    this.router.navigate(['/runner'], {
-      queryParams: {
-        select: failedScriptIds.join(','),
-        confirm: 1,
-        runName: `Retry failed: ${current?.runName || `Run #${this.runId}`}`,
+    this.retryPlan.set(null);
+    this.retryLoading.set(true);
+    this.executionService.getRetryPlan(this.runId).subscribe({
+      next: plan => {
+        this.retryLoading.set(false);
+        this.retryPlan.set(plan);
+      },
+      error: error => {
+        this.retryLoading.set(false);
+        this.messageService.add({severity: 'error', summary: 'Retry preview failed', detail: error?.error?.error || 'Could not prepare the failed scenarios.'});
       },
     });
+  }
+
+  cancelRetry(): void {
+    if (!this.retrySubmitting()) this.retryPlan.set(null);
+  }
+
+  confirmRetry(): void {
+    const plan = this.retryPlan();
+    if (!plan || this.retrySubmitting()) return;
+    this.retrySubmitting.set(true);
+    this.executionService.retryFailed(this.runId, plan.revision).subscribe({
+      next: run => {
+        this.retrySubmitting.set(false);
+        this.retryPlan.set(null);
+        this.router.navigate(['/run', run.runId]);
+      },
+      error: error => {
+        this.retrySubmitting.set(false);
+        this.messageService.add({severity: 'error', summary: 'Retry did not start', detail: error?.error?.error || 'The failed scenarios could not be started.'});
+      },
+    });
+  }
+
+  openTrace(artifact: ExecutionArtifact): void {
+    this.executionService.getTraceViewer(artifact.id).subscribe({
+      next: result => window.open(new URL(result.path, environment.apiUrl).href, '_blank', 'noopener,noreferrer'),
+      error: error => this.messageService.add({severity: 'error', summary: 'Trace unavailable', detail: error?.error?.error || 'Could not open the Playwright trace.'}),
+    });
+  }
+
+  downloadScreenshot(artifact: ExecutionArtifact): void {
+    this.executionService.downloadArtifactBlob(artifact.id, artifact.fileName);
+  }
+
+  getArtifactsForScript(scriptId: number): ExecutionArtifact[] {
+    return this.artifacts().filter(artifact => artifact.scriptId === scriptId);
   }
 
   toggleAutoRefresh(): void {
@@ -981,7 +1011,7 @@ export class RunDetail implements OnInit, OnDestroy {
     return String(result.scriptName || `Script ${result.scriptId || result.id}`);
   }
 
-  private normalizeStatus(value: string | null | undefined): string {
+  normalizeStatus(value: string | null | undefined): string {
     return String(value || '').trim().toLowerCase();
   }
 

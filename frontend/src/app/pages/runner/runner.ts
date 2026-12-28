@@ -24,6 +24,8 @@ import { Script, ScriptCategory, ScheduledRun, ExecutionArtifact, ExecutionRun }
 import { AuthService } from '../../services/auth.service';
 import { MessageService } from 'primeng/api';
 import { Subscription } from 'rxjs';
+import { ScenarioValidationIssue } from '../../models/interfaces';
+import { ValidationIssues } from '../../components/validation-issues/validation-issues';
 
 interface SelectableScript extends Script {
   selected: boolean;
@@ -46,7 +48,8 @@ interface CronPreset {
     CommonModule, FormsModule, CardModule, ButtonModule, CheckboxModule,
     SelectModule, InputTextModule, TagModule, DividerModule, PanelModule,
     BadgeModule, TooltipModule, ProgressBarModule, DialogModule,
-    TextareaModule, ToggleButtonModule, ToggleSwitchModule, DatePickerModule
+    TextareaModule, ToggleButtonModule, ToggleSwitchModule, DatePickerModule,
+    ValidationIssues
   ],
   templateUrl: './runner.html',
   styleUrl: './runner.scss',
@@ -66,6 +69,7 @@ export class Runner implements OnInit, OnDestroy {
   schedules = signal<ScheduledRun[]>([]);
   artifacts = signal<ExecutionArtifact[]>([]);
   latestRunDetails = signal<ExecutionRun | null>(null);
+  runValidationIssues = signal<ScenarioValidationIssue[]>([]);
 
   selectedCategory: number | null = null;
   searchTerm = '';
@@ -560,6 +564,7 @@ export class Runner implements OnInit, OnDestroy {
     this.dependencyCyclePathIds = [];
 
     this.running.set(true);
+    this.runValidationIssues.set([]);
     this.logs.set([]);
     this.runStatus.set('running');
     this.startTimer();
@@ -658,6 +663,7 @@ export class Runner implements OnInit, OnDestroy {
         }, 500);
       },
       error: (err) => {
+        this.runValidationIssues.set(Array.isArray(err?.error?.issues) ? err.error.issues : []);
         this.logs.update(l => [...l, `✗ Error: ${err.error?.error || err.error?.message || 'Failed to start execution'}`]);
         this.running.set(false);
         this.runStatus.set('error');

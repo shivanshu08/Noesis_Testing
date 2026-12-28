@@ -24,6 +24,8 @@ import jakarta.mail.MessagingException;
 
 class ExecutionFeature extends SuiteManagementFeature {
   private final ScheduledExecutorService scheduleExecutor = Executors.newSingleThreadScheduledExecutor();
+  private record TraceTicket(int artifactId, Auth auth, Instant expires) {}
+  private final Map<String,TraceTicket> traceTickets = new java.util.concurrent.ConcurrentHashMap<>();
 
   protected void run(HttpExchange ex, Auth auth) throws IOException, SQLException {
     edit(auth);
@@ -39,15 +41,150 @@ class ExecutionFeature extends SuiteManagementFeature {
     if ("tester".equals(auth.role) && !hasAssignedScripts(auth.userId, ids)) {
       throw new ApiException(403, "Access denied: One or more scripts are not assigned to you.");
     }
-    ScriptExecutionPlan plan = resolveScriptExecutionPlan(ids);
-    if (!plan.missingScriptIds.isEmpty()) throw new ApiException(400, "One or more scripts (or dependencies) are missing or inactive: " + plan.missingScriptIds);
+    String profile = dependencyProfile(suiteId);
+    ScriptExecutionPlan plan = checkedPlan(auth, ids, profile);
     if (plan.orderedScriptIds.isEmpty()) throw new ApiException(400, "At least one valid script ID is required.");
     List<Map<String, Object>> scripts = scriptsForExecution(plan.orderedScriptIds);
     if (scripts.isEmpty()) throw new ApiException(400, "No valid active scripts found.");
     String runName = str(b.get("suiteName")).isBlank() ? "Run " + Instant.now().toString().replace('T', ' ').substring(0, 19) : str(b.get("suiteName"));
-    if ("tester".equals(auth.role) && !hasAssignedScripts(auth.userId,plan.orderedScriptIds)) throw new ApiException(403,"A dependency is not assigned to you.");
-    int runId=startPlaywrightRun(runName,scripts,b,auth.userId);
+    int runId=startPlaywrightRun(runName,scripts,b,auth.userId,plan,profile,null);
     send(ex, 201, Map.of("runId", runId, "message", "Execution started.", "totalScripts", scripts.size(), "resolvedScriptIds", plan.orderedScriptIds, "autoIncludedDependencyIds", plan.autoIncludedDependencyIds));
+  }
+
+  private String dependencyProfile(int suiteId) throws SQLException {
+    if (suiteId <= 0) return "configured";
+    var suite = db.one("SELECT coalesce(tags @> '[\"intake\"]'::jsonb, false) AS intake FROM test_suites WHERE id=?", suiteId);
+    return suite != null && Boolean.TRUE.equals(suite.get("intake")) ? "intake" : "base";
+  }
+
+  private Map<Integer,List<Integer>> catalogDependencies(String profile) throws IOException,SQLException {
+    if ("configured".equals(profile)) return Map.of();
+    Path base = automationWorkspace().resolve("yaml-tests");
+    Path planFile = base.resolve("run-plan.json");
+    if (!Files.isRegularFile(planFile)) return Map.of();
+    var definitions = JSON.readTree(planFile.toFile()).path("scripts");
+    var idsByPath = new LinkedHashMap<String,Integer>();
+    for (var row : db.rows("SELECT id, file_path FROM scripts")) {
+      idsByPath.put(str(row.get("filePath")).replace('\\', '/'), intValue(row.get("id"), 0));
+    }
+    var scriptIds = new LinkedHashMap<String,Integer>();
+    definitions.fields().forEachRemaining(entry -> {
+      Integer id = idsByPath.get(entry.getValue().path("file").asText().replace('\\', '/'));
+      if (id != null) scriptIds.put(entry.getKey(), id);
+    });
+    Path intakeFile = base.resolve("run-plan-intake.json");
+    var overrides = "intake".equals(profile) && Files.isRegularFile(intakeFile)
+        ? JSON.readTree(intakeFile.toFile()).path("scripts") : JSON.createObjectNode();
+    var dependencies = new LinkedHashMap<Integer,List<Integer>>();
+    for (var entry : scriptIds.entrySet()) {
+      var after = overrides.path(entry.getKey()).path("after");
+      if (after.isMissingNode()) after = definitions.path(entry.getKey()).path("after");
+      List<Integer> ids = new ArrayList<>();
+      for (var dependency : after) {
+        // An unregistered prerequisite is an error if this scenario is selected.
+        ids.add(scriptIds.getOrDefault(dependency.asText(), -1));
+      }
+      dependencies.put(entry.getValue(), ids);
+    }
+    return dependencies;
+  }
+
+  private ScriptExecutionPlan checkedPlan(Auth auth, List<Integer> ids, String profile) throws IOException, SQLException {
+    var plan = resolveScriptExecutionPlan(ids, catalogDependencies(profile));
+    if (!plan.missingScriptIds.isEmpty()) {
+      String unavailable = plan.missingScriptIds.contains(-1) ? "Refresh the catalog to register missing prerequisites."
+          : "Missing or inactive scenarios or prerequisites: " + plan.missingScriptIds;
+      throw new ApiException(400, unavailable);
+    }
+    if ("tester".equals(auth.role) && !hasAssignedScripts(auth.userId, plan.orderedScriptIds))
+      throw new ApiException(403, "A scenario or prerequisite is not assigned to you.");
+    return plan;
+  }
+
+  protected void validateScenario(HttpExchange ex, Auth auth, int id) throws IOException, SQLException {
+    edit(auth);
+    requireScriptAccess(auth, id);
+    var request = body(ex);
+    var plan = checkedPlan(auth, List.of(id), "configured");
+    var scripts = scriptsForExecution(plan.orderedScriptIds);
+    Path root = automationWorkspace().toRealPath();
+    Map<String,String> draft = Map.of();
+    if (request.containsKey("content")) {
+      Path path = authorizedFile(auth, id, str(request.get("path")), false);
+      draft = Map.of("path", path.toString(), "content", str(request.get("content")));
+    }
+    var issues = PlaywrightPreflight.check(root, scripts, checkedTarget(root, request.get("target")), draft);
+    send(ex, 200, Map.of("valid", issues.isEmpty(), "issues", issues));
+  }
+
+  private record RetryPlan(ScriptExecutionPlan plan, List<Map<String,Object>> scripts, Map<String,Object> options,
+      String profile, String name, List<Map<String,Object>> rows, String revision) {}
+
+  private RetryPlan retryPlan(Auth auth, int sourceId) throws IOException, SQLException {
+    edit(auth);
+    var source = db.one("SELECT run_name, status, run_metadata, environment FROM execution_runs WHERE id=?", sourceId);
+    if (source == null) throw new ApiException(404, "Original run not found.");
+    if (!Set.of("failed", "error", "stopped").contains(str(source.get("status"))))
+      throw new ApiException(409, "Retry is available after a run ends with failed scenarios.");
+    var results = db.rows("""
+        SELECT script_id, status, blocked_by_script_id, yaml_hash FROM execution_results
+        WHERE run_id=? ORDER BY id
+        """, sourceId);
+    if ("tester".equals(auth.role) && !hasAssignedScripts(auth.userId,
+        results.stream().map(row -> intValue(row.get("scriptId"), 0)).toList()))
+      throw new ApiException(403, "This run contains scenarios you cannot retry.");
+    Map<Integer,Map<String,Object>> original = new LinkedHashMap<>();
+    List<Integer> retryIds = new ArrayList<>();
+    for (var result : results) {
+      int id = intValue(result.get("scriptId"), 0);
+      original.put(id, result);
+      if (Set.of("failed", "error").contains(str(result.get("status"))) || result.get("blockedByScriptId") != null) retryIds.add(id);
+    }
+    if (retryIds.isEmpty()) throw new ApiException(409, "This run has no failed or blocked scenarios to retry.");
+    var metadata = JSON.valueToTree(source.get("runMetadata"));
+    String profile = metadata.path("planProfile").asText("configured");
+    var plan = checkedPlan(auth, retryIds, profile);
+    var scripts = scriptsForExecution(plan.orderedScriptIds);
+    var options = Map.<String,Object>of(
+        "mode", metadata.path("mode").asText("postExecution"), "target", metadata.path("target").asText(""),
+        "headless", metadata.path("headless").asBoolean(true), "continueOnFailure", metadata.path("continueOnFailure").asBoolean(false),
+        "environment", str(source.get("environment")));
+    Path root = automationWorkspace().toRealPath();
+    List<Map<String,Object>> rows = new ArrayList<>();
+    List<String> revisions = new ArrayList<>();
+    for (var script : scripts) {
+      int id = intValue(script.get("id"), 0);
+      var previous = original.getOrDefault(id, Map.of());
+      String oldHash = str(previous.get("yamlHash"));
+      String currentHash = PlaywrightRun.fingerprint(Files.readString(PlaywrightRun.file(root, script)));
+      String reason = plan.autoIncludedDependencyIds.contains(id) ? "prerequisite"
+          : previous.get("blockedByScriptId") != null ? "blocked" : "failed";
+      Map<String,Object> row = new LinkedHashMap<>();
+      row.put("scriptId", id);
+      row.put("name", script.get("name"));
+      row.put("reason", reason);
+      row.put("blockedByScriptId", previous.get("blockedByScriptId"));
+      row.put("yamlRevision", oldHash.isBlank() ? "unknown" : oldHash.equals(currentHash) ? "same" : "changed");
+      rows.add(row);
+      revisions.add(id + ":" + currentHash + ":" + plan.dependencies.get(id));
+    }
+    return new RetryPlan(plan, scripts, options, profile, "Retry failed: " + str(source.get("runName")), rows,
+        PlaywrightRun.fingerprint(String.join("\n", revisions)));
+  }
+
+  protected void previewRetry(HttpExchange ex, Auth auth, int id) throws IOException, SQLException {
+    var retry = retryPlan(auth, id);
+    send(ex, 200, Map.of("scripts", retry.rows, "revision", retry.revision, "options", retry.options));
+  }
+
+  protected void retryFailed(HttpExchange ex, Auth auth, int id) throws IOException, SQLException {
+    String revision = str(body(ex).get("revision"));
+    synchronized (playwrightControls) {
+      var retry = retryPlan(auth, id);
+      if (!retry.revision.equals(revision)) throw new ApiException(409, "The YAML or dependency plan changed. Open Retry Failed again to review it.");
+      int newId = startPlaywrightRun(trim(retry.name, 200), retry.scripts, retry.options, auth.userId, retry.plan, retry.profile, id);
+      send(ex, 201, Map.of("runId", newId));
+    }
   }
 
   protected List<Map<String, Object>> scriptsForExecution(List<Integer> orderedIds) throws SQLException {
@@ -158,7 +295,20 @@ class ExecutionFeature extends SuiteManagementFeature {
           """, id, auth.userId).get("count"), 0);
       if (visible == 0) throw new ApiException(403, "Access denied: You are not assigned to any scripts in this execution run.");
     }
-    List<Map<String, Object>> results = db.rows("SELECT eres.*, s.name AS script_name, s.class_name FROM execution_results eres JOIN scripts s ON eres.script_id = s.id WHERE eres.run_id = ? ORDER BY eres.id", id);
+    List<Map<String, Object>> results = db.rows("""
+        SELECT eres.*, s.name AS script_name, s.class_name, prerequisite.name AS blocked_by_name
+        FROM execution_results eres JOIN scripts s ON eres.script_id = s.id
+        LEFT JOIN scripts prerequisite ON prerequisite.id=eres.blocked_by_script_id
+        WHERE eres.run_id = ? ORDER BY eres.id
+        """, id);
+    if ("tester".equals(auth.role)) {
+      Set<Integer> assigned = db.rows("SELECT script_id FROM script_assignments WHERE user_id=?", auth.userId).stream()
+          .map(row -> intValue(row.get("scriptId"), 0)).collect(Collectors.toSet());
+      results = results.stream().filter(row -> assigned.contains(intValue(row.get("scriptId"), 0))).toList();
+      for (var result : results) {
+        if (!assigned.contains(intValue(result.get("blockedByScriptId"), 0))) result.remove("blockedByName");
+      }
+    }
     addFlakyMetrics(results);
     run.put("results", results);
     run.put("failureGroups", failureGroups(results));
@@ -199,7 +349,7 @@ class ExecutionFeature extends SuiteManagementFeature {
         .toList();
   }
 
-  protected String extractFailureLine(String output) {
+  protected static String extractFailureLine(String output) {
     if (output == null || output.isBlank()) return "";
     for (String line : output.split("\\R")) {
       String normalized = line.toLowerCase(Locale.ROOT);
@@ -274,9 +424,13 @@ class ExecutionFeature extends SuiteManagementFeature {
     send(ex, 200, db.rows("SELECT id, run_id, log_level AS level, message, timestamp FROM execution_logs WHERE run_id = ? ORDER BY timestamp ASC, id ASC", runId));
   }
 
-  protected void artifacts(HttpExchange ex, int runId) throws IOException, SQLException {
+  protected void artifacts(HttpExchange ex, Auth auth, int runId) throws IOException, SQLException {
     if(db.one("SELECT id FROM execution_runs WHERE id=? AND run_metadata->>'engine'='playwright'",runId)!=null) {
-      send(ex,200,db.rows("SELECT * FROM execution_artifacts WHERE run_id=? ORDER BY script_id,id",runId));
+      String sql = "SELECT id, run_id, script_id, artifact_type, file_name, file_size_bytes, mime_type, created_at FROM execution_artifacts WHERE run_id=?";
+      var rows = "tester".equals(auth.role)
+          ? db.rows(sql + " AND script_id IN (SELECT script_id FROM script_assignments WHERE user_id=?) ORDER BY script_id,id", runId, auth.userId)
+          : db.rows(sql + " ORDER BY script_id,id", runId);
+      send(ex,200,rows);
       return;
     }
     reconcileFinishedRunIfNeeded(runId);
@@ -427,16 +581,89 @@ class ExecutionFeature extends SuiteManagementFeature {
     return dot > 0 ? name.substring(0, dot) : name;
   }
 
-  protected void artifactDownload(HttpExchange ex, int id) throws IOException, SQLException {
+  private Map<String,Object> readableArtifact(Auth auth, int id) throws SQLException {
     Map<String, Object> artifact = db.one("SELECT * FROM execution_artifacts WHERE id = ?", id);
     if (artifact == null || artifact.get("storedPath") == null) throw new ApiException(404, "Artifact not found.");
-    Path path = Path.of(str(artifact.get("storedPath")));
-    if (!Files.exists(path)) throw new ApiException(404, "Artifact file not found on disk.");
-    ex.getResponseHeaders().add("Content-Disposition", "attachment; filename=\"" + artifact.get("fileName") + "\"");
-    sendBytes(ex, 200, Files.readAllBytes(path));
+    int script = intValue(artifact.get("scriptId"), 0);
+    if (script > 0) requireScriptAccess(auth, script);
+    return artifact;
   }
 
-  protected void mailArtifacts(HttpExchange ex) throws IOException, SQLException {
+  protected void artifactDownload(HttpExchange ex, Auth auth, int id) throws IOException, SQLException {
+    var artifact = readableArtifact(auth, id);
+    Path path = Path.of(str(artifact.get("storedPath")));
+    String filename = str(artifact.get("fileName")).replaceAll("[\\r\\n\"]", "_");
+    ex.getResponseHeaders().set("Content-Disposition", "attachment; filename=\"" + filename + "\"");
+    serveTraceFile(ex, path, firstNonBlank(str(artifact.get("mimeType")), "application/octet-stream"));
+  }
+
+  protected void openTrace(HttpExchange ex, Auth auth, int id) throws IOException, SQLException {
+    var artifact = readableArtifact(auth, id);
+    if (!"trace".equals(artifact.get("artifactType"))) throw new ApiException(404, "Playwright trace not found.");
+    if (!Files.isRegularFile(traceViewerRoot().resolve("index.html")))
+      throw new ApiException(503, "Install the Playwright checkout dependencies to use Trace Viewer.");
+    Instant now = Instant.now();
+    traceTickets.entrySet().removeIf(entry -> !entry.getValue().expires.isAfter(now));
+    if (traceTickets.size() >= 1000) throw new ApiException(429, "Too many open traces. Try again shortly.");
+    String ticket = java.util.UUID.randomUUID().toString();
+    traceTickets.put(ticket, new TraceTicket(id, auth, now.plusSeconds(300)));
+    ex.getResponseHeaders().set("Cache-Control", "no-store");
+    send(ex, 200, Map.of("path", "/playwright-trace/index.html?trace=/playwright-trace/data/" + ticket + ".zip"));
+  }
+
+  private Path traceViewerRoot() {
+    return automationWorkspace().resolve("node_modules/playwright-core/lib/vite/traceViewer");
+  }
+
+  protected void traceViewer(HttpExchange ex, String resource) throws IOException, SQLException {
+    if (resource.matches("data/[0-9a-f-]{36}\\.zip")) {
+      String key = resource.substring(5, resource.length() - 4);
+      var ticket = traceTickets.get(key);
+      if (ticket == null || !ticket.expires.isAfter(Instant.now())) {
+        traceTickets.remove(key);
+        throw new ApiException(404, "This trace link expired. Reopen it from Run Detail.");
+      }
+      if (!hasPlatformAccess(ticket.auth.userId, "test-automation", str(ticket.auth.environment)))
+        throw new ApiException(403, "You do not have access to Test Automation.");
+      var artifact = readableArtifact(ticket.auth, ticket.artifactId);
+      if (!"trace".equals(artifact.get("artifactType"))) throw new ApiException(404, "Trace not found.");
+      Path file = Path.of(str(artifact.get("storedPath")));
+      if (!Files.isRegularFile(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+          || !file.toRealPath().startsWith(playwrightReports(intValue(artifact.get("runId"), 0)).toRealPath()))
+        throw new ApiException(404, "Trace file not found.");
+      serveTraceFile(ex, file, "application/zip");
+      return;
+    }
+    if (!resource.matches("(?:assets/)?[A-Za-z0-9_.-]+\\.(?:html|js|css|svg|png|ttf|woff2?|webmanifest)"))
+      throw new ApiException(404, "Viewer asset not found.");
+    Path root = traceViewerRoot();
+    Path file = root.resolve(resource);
+    if (!Files.isRegularFile(file) || !file.toRealPath().startsWith(root.toRealPath()))
+      throw new ApiException(404, "Viewer asset not found.");
+    String contentType = switch (resource.substring(resource.lastIndexOf('.') + 1)) {
+      case "html" -> "text/html; charset=utf-8";
+      case "js" -> "text/javascript; charset=utf-8";
+      case "css" -> "text/css; charset=utf-8";
+      case "svg" -> "image/svg+xml";
+      case "png" -> "image/png";
+      case "webmanifest" -> "application/manifest+json";
+      default -> "application/octet-stream";
+    };
+    serveTraceFile(ex, file, contentType);
+  }
+
+  private void serveTraceFile(HttpExchange ex, Path path, String mime) throws IOException {
+    if (!Files.isRegularFile(path)) throw new ApiException(404, "Artifact file not found on disk.");
+    var headers = ex.getResponseHeaders();
+    headers.set("Content-Type", mime);
+    headers.set("Cache-Control", "no-store");
+    headers.set("Referrer-Policy", "no-referrer");
+    headers.set("X-Content-Type-Options", "nosniff");
+    ex.sendResponseHeaders(200, Files.size(path));
+    try (var response = ex.getResponseBody()) { Files.copy(path, response); }
+  }
+
+  protected void mailArtifacts(HttpExchange ex, Auth auth) throws IOException, SQLException {
     if (!Boolean.parseBoolean(env.value("MAIL_ENABLED", "false"))) throw new ApiException(503, "Mail is disabled.");
     if (env.value("SMTP_HOST", "").isBlank() || env.value("SMTP_USER", "").isBlank() || env.value("SMTP_PASSWORD", "").isBlank()) {
       throw new ApiException(503, "SMTP is not configured.");
@@ -453,6 +680,12 @@ class ExecutionFeature extends SuiteManagementFeature {
         "SELECT * FROM execution_artifacts WHERE run_id = ? AND id IN (" + placeholders(artifactIds.size()) + ") ORDER BY id",
         prepend(runId, artifactIds).toArray());
     if (artifacts.isEmpty()) throw new ApiException(404, "Selected artifacts were not found for this run.");
+    for (var artifact : artifacts) {
+      if (Set.of("trace", "failure-screenshot").contains(str(artifact.get("artifactType"))))
+        throw new ApiException(400, "Open failure evidence in Run Detail.");
+      int scriptId = intValue(artifact.get("scriptId"), 0);
+      if (scriptId > 0) requireScriptAccess(auth, scriptId);
+    }
 
     String subject = str(b.getOrDefault("subject", "Noesis artifacts for Run #" + runId));
     String message = str(b.getOrDefault("message", "Please find the selected execution artifacts attached."));
@@ -564,7 +797,8 @@ class ExecutionFeature extends SuiteManagementFeature {
       db.update("UPDATE scheduled_runs SET last_run_at = NOW(), next_run_at = NULL, is_active = FALSE WHERE id = ?", scheduleId);
       return;
     }
-    ScriptExecutionPlan plan = resolveScriptExecutionPlan(scriptIds);
+    String profile = dependencyProfile(suiteId);
+    ScriptExecutionPlan plan = resolveScriptExecutionPlan(scriptIds, catalogDependencies(profile));
     if (!plan.missingScriptIds.isEmpty() || plan.orderedScriptIds.isEmpty()) {
       db.update("INSERT INTO app_logs (severity, module, action, status, message, metadata) VALUES ('WARN', 'scheduler', 'SCHEDULED_RUN_SKIPPED', 'FAILED', ?, ?::jsonb)",
           "Scheduled run skipped because scripts are missing or inactive.", json(Map.of("scheduleId", scheduleId, "missingScriptIds", plan.missingScriptIds)));
@@ -587,7 +821,7 @@ class ExecutionFeature extends SuiteManagementFeature {
       var request = new LinkedHashMap<>(schedule);
       if (schedule.get("playwrightOptions") instanceof Map<?,?> options)
         options.forEach((key,value)->request.put(str(key),value));
-      runId=startPlaywrightRun(runName,scripts,request,userId);
+      runId=startPlaywrightRun(runName,scripts,request,userId,plan,profile,null);
     }
     if (Boolean.TRUE.equals(schedule.get("isOneTime"))) {
       db.update("UPDATE scheduled_runs SET last_run_at = NOW(), next_run_at = NULL, is_active = FALSE WHERE id = ?", scheduleId);

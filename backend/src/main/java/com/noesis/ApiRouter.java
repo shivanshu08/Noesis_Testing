@@ -20,6 +20,11 @@ class ApiRouter extends GatewayFeature {
       String path = ex.getRequestURI().getPath();
       Map<String, String> query = query(ex.getRequestURI());
 
+      if (method.equals("GET") && path.startsWith("/playwright-trace/")) {
+        traceViewer(ex, path.substring("/playwright-trace/".length()));
+        return;
+      }
+
       if (method.equals("POST") && path.equals("/api/auth/login")) {
         login(ex);
         return;
@@ -79,6 +84,7 @@ class ApiRouter extends GatewayFeature {
       else if (match(path, "/api/scripts/(\\d+)/configuration") && method.equals("GET")) scriptConfiguration(ex, auth, id(path));
       else if (match(path, "/api/scripts/(\\d+)/configuration/file-content") && method.equals("GET")) fileContent(ex, auth, id(path), query);
       else if (match(path, "/api/scripts/(\\d+)/configuration/file") && method.equals("PUT")) updateFile(ex, auth, id(path));
+      else if (match(path, "/api/scripts/(\\d+)/configuration/validate") && method.equals("POST")) validateScenario(ex, auth, id(path));
       else if (match(path, "/api/scripts/(\\d+)/configuration/changes") && method.equals("GET")) configurationChanges(ex, auth, id(path), query);
       else if (match(path, "/api/scripts/(\\d+)/configuration/changes/(\\d+)") && method.equals("GET")) configurationChange(ex, auth, id(path), lastId(path));
       else if (match(path, "/api/scripts/(\\d+)/configuration/attachment") && method.equals("GET")) attachment(ex, auth, id(path), query);
@@ -99,11 +105,14 @@ class ApiRouter extends GatewayFeature {
       else if (match(path, "/api/execution/rebuild/(\\d+)") && method.equals("POST")) rebuildRun(ex, auth, lastId(path));
       else if (path.equals("/api/execution/runs") && method.equals("GET")) runs(ex, auth, query);
       else if (match(path, "/api/execution/runs/(\\d+)") && method.equals("GET")) runDetails(ex, auth, lastId(path));
+      else if (match(path, "/api/execution/runs/(\\d+)/retry") && method.equals("GET")) previewRetry(ex, auth, id(path));
+      else if (match(path, "/api/execution/runs/(\\d+)/retry") && method.equals("POST")) retryFailed(ex, auth, id(path));
       else if (path.equals("/api/execution/stats") && method.equals("GET")) stats(ex, auth);
       else if (match(path, "/api/execution/logs/(\\d+)") && method.equals("GET")) executionLogs(ex, lastId(path));
-      else if (match(path, "/api/execution/runs/(\\d+)/artifacts") && method.equals("GET")) artifacts(ex, lastId(path));
-      else if (match(path, "/api/execution/artifacts/(\\d+)/download") && method.equals("GET")) artifactDownload(ex, lastId(path));
-      else if (match(path, "/api/execution/runs/(\\d+)/artifacts/mail") && method.equals("POST")) mailArtifacts(ex);
+      else if (match(path, "/api/execution/runs/(\\d+)/artifacts") && method.equals("GET")) artifacts(ex, auth, lastId(path));
+      else if (match(path, "/api/execution/artifacts/(\\d+)/download") && method.equals("GET")) artifactDownload(ex, auth, id(path));
+      else if (match(path, "/api/execution/artifacts/(\\d+)/trace-view") && method.equals("POST")) openTrace(ex, auth, id(path));
+      else if (match(path, "/api/execution/runs/(\\d+)/artifacts/mail") && method.equals("POST")) mailArtifacts(ex, auth);
       else if (path.equals("/api/execution/schedule") && method.equals("POST")) createSchedule(ex, auth);
       else if (path.equals("/api/execution/schedules") && method.equals("GET")) schedules(ex);
       else if (match(path, "/api/execution/schedules/(\\d+)") && method.equals("PUT")) updateSchedule(ex, auth, lastId(path));
@@ -117,6 +126,8 @@ class ApiRouter extends GatewayFeature {
       else if (match(path, "/api/notifications/(\\d+)") && method.equals("DELETE")) deleteNotification(ex, lastId(path));
       else if (path.equals("/api/notifications") && method.equals("DELETE")) clearNotifications(ex, auth);
       else send(ex, 404, error("API endpoint not found."));
+    } catch (PreflightRejected validation) {
+      send(ex, validation.status, Map.of("error", validation.getMessage(), "issues", validation.issues));
     } catch (ApiException api) {
       send(ex, api.status, error(api.getMessage()));
     } catch (Exception err) {

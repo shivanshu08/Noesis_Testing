@@ -26,7 +26,7 @@
       @if (run(); as r) {
         @if (auth.canRun() && r.status !== 'running' && r.status !== 'paused' && r.status !== 'queued') {
           <p-button label="Trigger Re-run" icon="pi pi-refresh" severity="secondary" size="small" (onClick)="openRerunDialog()" />
-          <p-button label="Retry Failed" icon="pi pi-replay" severity="danger" size="small" styleClass="retry-failed-btn" (onClick)="retryFailedScripts()" />
+          <p-button label="Retry Failed" icon="pi pi-replay" severity="danger" size="small" styleClass="retry-failed-btn" [loading]="retryLoading()" (onClick)="retryFailedScripts()" />
         }
 
         @if (r.status === 'running' || r.status === 'paused') {
@@ -271,6 +271,31 @@
                   </span>
                 </td>
               </tr>
+              @if (['failed', 'error', 'skipped'].includes(normalizeStatus(result.status)) && (result.failureDetails || result.errorMessage || result.blockedByScriptId || getArtifactsForScript(result.scriptId).length)) {
+                <tr class="failure-detail-row">
+                  <td colspan="5">
+                    <div class="failure-detail-content">
+                      @if (result.blockedByScriptId) {
+                        <strong>Blocked by {{ result.blockedByName || ('Script #' + result.blockedByScriptId) }}</strong>
+                      } @else if (result.failureDetails; as failure) {
+                        @if (failure.stepName) { <strong>{{ failure.phase || 'Step' }}: {{ failure.stepName }}</strong> }
+                        @if (failure.message || result.errorMessage) { <p>{{ failure.message || result.errorMessage }}</p> }
+                      } @else if (result.errorMessage) {
+                        <p>{{ result.errorMessage }}</p>
+                      }
+                      <div class="failure-actions">
+                        @for (artifact of getArtifactsForScript(result.scriptId); track artifact.id) {
+                          @if (artifact.artifactType === 'trace') {
+                            <p-button label="Open Playwright Trace" icon="pi pi-eye" size="small" severity="secondary" [outlined]="true" (onClick)="openTrace(artifact)" />
+                          } @else if (artifact.artifactType === 'failure-screenshot') {
+                            <p-button label="View failure screenshot" icon="pi pi-image" size="small" severity="secondary" [outlined]="true" (onClick)="downloadScreenshot(artifact)" />
+                          }
+                        }
+                      </div>
+                    </div>
+                  </td>
+                </tr>
+              }
             </ng-template>
 
             <ng-template #emptymessage>
@@ -517,6 +542,28 @@
     </div>
   }
 </div>
+
+<p-dialog header="Review failed scenario retry" [modal]="true" [visible]="!!retryPlan()" (visibleChange)="!$event && cancelRetry()" [style]="{width:'min(680px, calc(100vw - 32px))'}" [closable]="!retrySubmitting()" [dismissableMask]="!retrySubmitting()">
+  @if (retryPlan(); as preview) {
+    <p>Review the failed scenarios and any prerequisites before starting a new run.</p>
+    <div class="retry-preview-list">
+      @for (item of preview.scripts; track item.scriptId) {
+        <div class="retry-preview-row">
+          <span>{{ item.name }}</span>
+          <span class="retry-preview-reason">{{ item.reason | titlecase }}</span>
+          @if (item.yamlRevision === 'changed') { <span class="retry-preview-warning">YAML changed</span> }
+          @if (item.yamlRevision === 'unknown') { <span class="retry-preview-warning">Original revision unavailable</span> }
+          @if (item.blockedByScriptId) { <span class="retry-preview-reason">Blocked by #{{ item.blockedByScriptId }}</span> }
+        </div>
+      }
+    </div>
+    @if (preview.options.target) { <p>Target: <strong>{{ preview.options.target }}</strong></p> }
+  }
+  <ng-template #footer>
+    <p-button label="Cancel" severity="secondary" [text]="true" [disabled]="retrySubmitting()" (onClick)="cancelRetry()" />
+    <p-button label="Start retry" icon="pi pi-replay" severity="danger" [loading]="retrySubmitting()" [disabled]="!retryPlan()" (onClick)="confirmRetry()" />
+  </ng-template>
+</p-dialog>
 
 <p-dialog
   header="Mail Artifacts"

@@ -260,6 +260,10 @@ CREATE TABLE IF NOT EXISTS execution_results (
 CREATE INDEX IF NOT EXISTS idx_results_run_id ON execution_results(run_id);
 CREATE INDEX IF NOT EXISTS idx_results_script_status ON execution_results(script_id, status);
 
+ALTER TABLE execution_results ADD COLUMN IF NOT EXISTS blocked_by_script_id INT REFERENCES scripts(id) ON DELETE SET NULL;
+ALTER TABLE execution_results ADD COLUMN IF NOT EXISTS failure_details JSONB;
+ALTER TABLE execution_results ADD COLUMN IF NOT EXISTS yaml_hash TEXT;
+
 -- ============================================================
 -- Execution Logs (real-time log streaming)
 -- ============================================================

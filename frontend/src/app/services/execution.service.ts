@@ -2,7 +2,7 @@ import { Injectable, signal } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable, Subject, catchError, retry, tap, throwError } from 'rxjs';
 import { environment } from '../../environments/environment';
-import { ExecutionRun, ExecutionLog, DashboardStats, ScheduledRun, ExecutionArtifact } from '../models/interfaces';
+import { ExecutionRun, ExecutionLog, DashboardStats, ScheduledRun, ExecutionArtifact, RetryExecutionPlan } from '../models/interfaces';
 import { SessionService } from './session.service';
 import { backgroundRequest } from './loading.service';
 
@@ -130,6 +130,24 @@ export class ExecutionService {
 
   getRunDetails(runId: number, background = false): Observable<ExecutionRun> {
     return this.http.get<ExecutionRun>(`${this.apiUrl}/runs/${runId}`, { context: backgroundRequest(background) }).pipe(retry(1));
+  }
+
+  getRetryPlan(runId: number): Observable<RetryExecutionPlan> {
+    return this.http.get<RetryExecutionPlan>(`${this.apiUrl}/runs/${runId}/retry`);
+  }
+
+  retryFailed(runId: number, revision: string): Observable<{runId: number}> {
+    return this.http.post<{runId: number}>(`${this.apiUrl}/runs/${runId}/retry`, {revision}).pipe(
+      tap(response => this.holdRunSession(response.runId)),
+    );
+  }
+
+  getTraceViewer(artifactId: number): Observable<{path: string}> {
+    return this.http.post<{path: string}>(`${this.apiUrl}/artifacts/${artifactId}/trace-view`, {});
+  }
+
+  getArtifactBlob(artifactId: number): Observable<Blob> {
+    return this.http.get(this.getArtifactDownloadUrl(artifactId), {responseType: 'blob'});
   }
 
   getStats(background = false): Observable<DashboardStats> {

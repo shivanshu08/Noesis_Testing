@@ -20,7 +20,9 @@ import {
   ScriptConfigurationFileContent,
   ScriptConfigurationResource,
   ScriptConfigurationRun,
+  ScenarioValidationIssue,
 } from '../../models/interfaces';
+import { ValidationIssues } from '../../components/validation-issues/validation-issues';
 import { formatExecutionEnvironmentLabel } from '../../utils/execution-environment';
 import { ScriptService } from '../../services/script.service';
 import { AuthService } from '../../services/auth.service';
@@ -45,6 +47,7 @@ interface CompareLineView {
     TableModule,
     ProgressBarModule,
     DialogModule,
+    ValidationIssues,
   ],
   templateUrl: './script-configuration.html',
   styleUrl: './script-configuration.scss',
@@ -60,6 +63,9 @@ export class ScriptConfiguration implements OnInit, OnDestroy {
   readonly originalEditorContent = signal('');
   readonly editorLoading = signal(false);
   readonly editorSaving = signal(false);
+  readonly validating = signal(false);
+  readonly validationIssues = signal<ScenarioValidationIssue[]>([]);
+  private validationVersion = 0;
   readonly changeHistory = signal<ScriptConfigurationChangeLog[]>([]);
   readonly changeHistoryLoading = signal(false);
   readonly selectedChangeLogId = signal<number | null>(null);
@@ -103,6 +109,40 @@ export class ScriptConfiguration implements OnInit, OnDestroy {
   readonly hasUnsavedEditorChanges = computed(() =>
     this.editorContent() !== this.originalEditorContent()
   );
+
+  updateEditorContent(content: string): void {
+    this.editorContent.set(content);
+    this.clearValidation();
+  }
+
+  private clearValidation(): void {
+    this.validationVersion++;
+    this.validationIssues.set([]);
+    this.validating.set(false);
+  }
+
+  validateScenario(): void {
+    if (!this.auth.canEdit() || this.editorLoading() || this.editorSaving() || this.validating()) return;
+    this.clearValidation();
+    const request = this.validationVersion;
+    const draft = this.hasUnsavedEditorChanges()
+      ? {path: this.selectedEditablePath(), content: this.editorContent()}
+      : {};
+    this.validating.set(true);
+    this.scriptService.validateScenario(this.scriptId, draft).subscribe({
+      next: result => {
+        if (request !== this.validationVersion) return;
+        this.validating.set(false);
+        this.validationIssues.set(result.issues);
+        if (result.valid) this.messages.add({severity: 'success', summary: 'Scenario validated', detail: 'The configuration and its prerequisites passed the checks.'});
+      },
+      error: (error: HttpErrorResponse) => {
+        if (request !== this.validationVersion) return;
+        this.validating.set(false);
+        this.messages.add({severity: 'error', summary: 'Validation failed', detail: this.buildLoadErrorMessage(error)});
+      },
+    });
+  }
   readonly editableFileOptions = computed(() =>
     this.editableFiles().map(file => ({
       ...file,

@@ -48,28 +48,55 @@ class ExecutionSupportFeature extends UserManagementFeature {
     return Path.of(env.value("PLAYWRIGHT_REPORTS_PATH",".noesis-playwright-reports")).toAbsolutePath().normalize().resolve("run-"+id);
   }
 
-  protected int startPlaywrightRun(String name, List<Map<String,Object>> scripts, Map<String,Object> request, int userId) throws IOException,SQLException {
+  protected static final class PreflightRejected extends ApiException {
+    final com.fasterxml.jackson.databind.JsonNode issues;
+
+    PreflightRejected(com.fasterxml.jackson.databind.JsonNode issues) {
+      super(422, "Fix the scenario validation errors before running.");
+      this.issues = issues;
+    }
+  }
+
+  protected String checkedTarget(Path root, Object requestedTarget) throws IOException {
+    String target = str(requestedTarget);
+    if (!target.isEmpty()) {
+      if (!target.matches("[A-Za-z0-9_-]+")) throw new ApiException(400, "Invalid Playwright target.");
+      Path spec = root.resolve("yaml-tests/targets").resolve(target + ".json");
+      if (!Files.isRegularFile(spec) || !spec.toRealPath().startsWith(root)
+          || !"ready".equals(JSON.readTree(spec.toFile()).path("status").asText()))
+        throw new ApiException(400, "Choose a ready Playwright target.");
+    }
+    return target;
+  }
+
+  protected int startPlaywrightRun(String name, List<Map<String,Object>> scripts, Map<String,Object> request, int userId,
+      ScriptExecutionPlan plan, String planProfile, Integer sourceRunId) throws IOException,SQLException {
     synchronized(playwrightControls) {
       if(!playwrightControls.isEmpty()) throw new ApiException(409,"Another Playwright execution is active.");
       Path root=automationWorkspace().toRealPath();
       if(!Files.isRegularFile(root.resolve("dist/src/runtime/yaml-test-runner.js")))
         throw new ApiException(409,"Build the Playwright automation checkout with npm run build first.");
-      for(var script:scripts) PlaywrightRun.file(root,script);
-      String mode=str(request.getOrDefault("mode","postExecution")),target=str(request.get("target"));
+      String mode=str(request.getOrDefault("mode","postExecution")),target=checkedTarget(root, request.get("target"));
       if(!Set.of("postExecution","preExecution").contains(mode)) throw new ApiException(400,"Unknown execution mode.");
-      if(!target.isEmpty()) {
-        Path targets=root.resolve("yaml-tests/targets");
-        if(!target.matches("[A-Za-z0-9_-]+")) throw new ApiException(400,"Invalid Playwright target.");
-        Path spec=targets.resolve(target+".json");
-        if(!Files.isRegularFile(spec)||!spec.toRealPath().startsWith(root)||!"ready".equals(JSON.readTree(spec.toFile()).path("status").asText()))
-          throw new ApiException(400,"Choose a ready Playwright target.");
+      var unavailable = JSON.createArrayNode();
+      for (var script : scripts) {
+        try { PlaywrightRun.file(root, script); }
+        catch (ApiException failure) {
+          unavailable.addObject().put("scriptId", intValue(script.get("id"), 0))
+              .put("file", str(script.get("filePath"))).put("message", failure.getMessage());
+        }
       }
+      if (!unavailable.isEmpty()) throw new PreflightRejected(unavailable);
+      var issues = PlaywrightPreflight.check(root, scripts, target, Map.of());
+      if (!issues.isEmpty()) throw new PreflightRejected(issues);
       Map<String,Object> options=Map.of("mode",mode,"target",target,"headless",!Boolean.FALSE.equals(request.get("headless")),
           "continueOnFailure",Boolean.TRUE.equals(request.get("continueOnFailure")));
       Map<String,Object> metadata=new LinkedHashMap<>(options);
       metadata.put("engine","playwright"); metadata.put("workspacePath",root.toString());
       metadata.put("executionSource","local"); metadata.put("gitRepoName",root.getFileName().toString());
       metadata.put("pauseSupported",false); metadata.put("pauseRequested",false);
+      metadata.put("planProfile", planProfile);
+      if (sourceRunId != null) metadata.put("sourceRunId", sourceRunId);
       int suiteId = intValue(request.get("suiteId"), 0);
       int id;
       try(var c=db.connection()) {
@@ -85,7 +112,7 @@ class ExecutionSupportFeature extends UserManagementFeature {
           result.executeBatch(); count.setInt(1,userId); count.executeUpdate(); c.commit();
         } catch(Exception e){c.rollback(); throw e;}
       }
-      PlaywrightRun run=new PlaywrightRun(this,id,name,root,options,scripts);
+      PlaywrightRun run=new PlaywrightRun(this,id,name,root,options,scripts,plan.dependencies);
       playwrightControls.put(id,run); executionExecutor.execute(run::execute);
       return id;
     }

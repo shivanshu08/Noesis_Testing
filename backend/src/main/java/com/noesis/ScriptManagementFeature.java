@@ -561,7 +561,7 @@ class ScriptManagementFeature extends ExecutionSupportFeature {
     return new ArrayList<>(byKey.values());
   }
 
-  private Path authorizedFile(Auth auth,int scriptId,String requested,boolean attachment) throws IOException,SQLException {
+  protected Path authorizedFile(Auth auth,int scriptId,String requested,boolean attachment) throws IOException,SQLException {
     requireScriptAccess(auth,scriptId);
     Map<String,Object> script=db.one("SELECT file_path FROM scripts WHERE id=?",scriptId);
     if(script==null) throw new ApiException(404,"Scenario not found.");

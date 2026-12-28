@@ -318,6 +318,7 @@ export interface ExecutionRun {
     suiteFilePath?: string;
     suiteFileName?: string;
     engine?: string;
+    sourceRunId?: number;
     mode?: string;
     target?: string;
     activeScriptId?: number;
@@ -356,6 +357,16 @@ export interface ExecutionResult {
   status: string;
   durationMs?: number;
   errorMessage?: string;
+  blockedByScriptId?: number;
+  blockedByName?: string;
+  failureDetails?: {
+    stepId?: string;
+    stepName?: string;
+    phase?: string;
+    message?: string;
+    traceArtifactId?: number;
+    screenshotArtifactId?: number;
+  };
   logOutput?: string;
   startedAt?: string;
   completedAt?: string;
@@ -365,6 +376,25 @@ export interface ExecutionResult {
   recentFailedCount?: number;
   recentFailureRate?: number;
   flakyScore?: number;
+}
+
+export interface ScenarioValidationIssue {
+  scriptId: number;
+  file: string;
+  line?: number;
+  message: string;
+}
+
+export interface RetryExecutionPlan {
+  revision: string;
+  options: { target: string; headless: boolean; mode: string };
+  scripts: {
+    scriptId: number;
+    name: string;
+    reason: 'failed' | 'blocked' | 'prerequisite';
+    blockedByScriptId?: number;
+    yamlRevision: 'same' | 'changed' | 'unknown';
+  }[];
 }
 
 export interface FailureGroup {

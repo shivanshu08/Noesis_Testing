@@ -404,6 +404,8 @@
       </div>
     }
 
+    <app-validation-issues [issues]="runValidationIssues()" />
+
     <div class="confirm-scripts-list">
       @for (preview of confirmPreviewRows | slice:0:7; track preview.scriptId) {
         <div class="confirm-script-item" [class.dependency-auto]="preview.isAutoDependency">
