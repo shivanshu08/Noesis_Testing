@@ -155,12 +155,54 @@ class UserManagementFeature extends AuthFeature {
   private void issueSetupLink(int id,String email,String subject,String title) throws SQLException {
     if(email.isBlank()) throw new ApiException(400,"A work email is required for invitation and reset links.");
     if(!mailConfigured()) throw new ApiException(503,"Email delivery is not configured. Set SMTP settings and MAIL_ENABLED.");
+    Map<String,Object> account=db.one("SELECT u.username,u.full_name,u.role,%s AS platform_access FROM users u WHERE u.id=?".formatted(EFFECTIVE_PLATFORM_ACCESS),id);
+    if(account==null) throw new ApiException(404,"User account not found.");
     String token=randomToken(); db.update("UPDATE user_setup_tokens SET used_at=NOW() WHERE user_id=? AND used_at IS NULL",id);
     db.update("INSERT INTO user_setup_tokens(user_id,token_hash,expires_at) VALUES(?,?,NOW()+INTERVAL '24 hours')",id,sha256(token));
     String base=env.value("NOESIS_PUBLIC_URL","http://localhost:4200").replaceAll("/+$","");
     String link=base+"/account-setup?token="+token;
-    String html="<div style='font-family:Arial,sans-serif;max-width:560px;margin:auto;color:#14213d'><h2>"+escapeHtml(title)+"</h2><p>Use this secure link within 24 hours to set your password.</p><p><a style='display:inline-block;background:#3478f6;color:white;padding:12px 18px;border-radius:6px;text-decoration:none' href='"+escapeHtml(link)+"'>Set password</a></p><p>If you did not expect this email, you can ignore it.</p></div>";
+    boolean reset=subject.toLowerCase(java.util.Locale.ROOT).contains("reset");
+    String firstName=str(account.get("fullName")).isBlank()?"there":escapeHtml(str(account.get("fullName")));
+    String username=escapeHtml(str(account.get("username")));
+    String role=escapeHtml(str(account.get("role")).replace('_',' '));
+    String applications=escapeHtml(applicationNames(account.get("platformAccess")));
+    String button=reset?"Reset password":"Set password";
+    String context=reset
+        ? "A password reset was requested for your NOESIS Manager account. Use the secure button below to choose a new password."
+        : "An account has been created for you in NOESIS Manager. Use the secure button below to finish setting your password and sign in.";
+    String html="""
+        <div style="font-family:Arial,sans-serif;max-width:620px;margin:0 auto;padding:28px 24px;color:#14213d;background:#ffffff">
+          <div style="font-size:12px;font-weight:700;letter-spacing:2px;color:#54739e">NOESIS MANAGER</div>
+          <h2 style="margin:12px 0 18px;color:#14213d">%s</h2>
+          <p style="font-size:15px;line-height:1.6">Hello %s,</p>
+          <p style="font-size:15px;line-height:1.6">%s</p>
+          <div style="margin:22px 0;padding:16px 18px;border:1px solid #dce5f3;border-radius:10px;background:#f7f9fd">
+            <div style="margin:5px 0"><strong>Name:</strong> %s</div>
+            <div style="margin:5px 0"><strong>Username:</strong> %s</div>
+            <div style="margin:5px 0"><strong>Account role:</strong> %s</div>
+            <div style="margin:5px 0"><strong>Applications:</strong> %s</div>
+          </div>
+          <p style="font-size:14px;line-height:1.6">This one-time link expires in <strong>24 hours</strong>. If it expires, contact your NOESIS Manager administrator and request a new link.</p>
+          <p style="margin:24px 0"><a style="display:inline-block;background:#3478f6;color:#ffffff;padding:13px 20px;border-radius:7px;text-decoration:none;font-weight:700" href="%s">%s</a></p>
+          <p style="font-size:13px;line-height:1.6;color:#52647e">For your security, do not forward or share this link. NOESIS Manager support will never ask you to send your password by email.</p>
+          <p style="font-size:13px;line-height:1.6;color:#52647e">If you did not request this or do not recognize the account, you can ignore this email and contact your administrator. No password change will happen unless you use the link and complete the form.</p>
+          <hr style="margin:26px 0;border:0;border-top:1px solid #e5eaf2">
+          <p style="font-size:11px;color:#8491a5">This is an automated NOESIS Manager account message. Please do not reply to this email.</p>
+        </div>
+        """.formatted(escapeHtml(title),firstName,context,escapeHtml(str(account.get("fullName"))),username,role,applications,escapeHtml(link),button);
     try { sendUserMail(email,subject,html); } catch(MessagingException e) { db.update("DELETE FROM user_setup_tokens WHERE token_hash=?",sha256(token)); throw new ApiException(503,"Could not send account email. Check SMTP settings and try again."); }
+  }
+  private String applicationNames(Object value) {
+    if(!(value instanceof List<?> list)||list.isEmpty()) return "No applications currently assigned";
+    var names=new ArrayList<String>();
+    for(Object item:list) names.add(switch(str(item)) {
+      case "test-automation" -> "Test Automation";
+      case "csd-studio" -> "CSD Studio";
+      case "tenant-provisioning" -> "Tenant Provisioning";
+      default -> "";
+    });
+    names.removeIf(String::isBlank);
+    return names.isEmpty()?"No applications currently assigned":String.join(", ",names);
   }
   private String escapeHtml(String s) { return (s==null?"":s).replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\"","&quot;").replace("'","&#39;"); }
   private void sendUserMail(String email,String subject,String html) throws MessagingException {
