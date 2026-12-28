@@ -1064,6 +1064,10 @@
   gap: 8px;
 }
 
+.confirm-footer {
+  flex-wrap: wrap;
+}
+
 :host ::ng-deep {
   .dependency-dialog,
   .schedules-dialog {

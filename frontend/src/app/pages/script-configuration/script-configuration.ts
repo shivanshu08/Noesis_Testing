@@ -1,4 +1,6 @@
-import { Component, HostListener, OnDestroy, OnInit, computed, signal } from '@angular/core';
+import { Component, HostListener, OnDestroy, OnInit, computed, inject, signal } from '@angular/core';
+import { MessageService } from 'primeng/api';
+import { AlertOverlayService } from '../../services/alert-overlay.service';
 import { CommonModule } from '@angular/common';
 import { HttpErrorResponse } from '@angular/common/http';
 import { ActivatedRoute, RouterModule } from '@angular/router';
@@ -50,27 +52,27 @@ interface CompareLineView {
 export class ScriptConfiguration implements OnInit, OnDestroy {
   readonly loading = signal(true);
   readonly details = signal<ScriptConfigurationDetail | null>(null);
-  readonly loadError = signal('');
+  private readonly messages = inject(MessageService);
+  private readonly alerts = inject(AlertOverlayService);
   readonly editableFiles = signal<ScriptConfigurationEditableFile[]>([]);
   readonly selectedEditablePath = signal('');
   readonly editorContent = signal('');
   readonly originalEditorContent = signal('');
   readonly editorLoading = signal(false);
   readonly editorSaving = signal(false);
-  readonly editorStatusMessage = signal('');
   readonly changeHistory = signal<ScriptConfigurationChangeLog[]>([]);
   readonly changeHistoryLoading = signal(false);
   readonly selectedChangeLogId = signal<number | null>(null);
   readonly compareDialogVisible = signal(false);
   readonly compareDialogLoading = signal(false);
-  readonly compareDialogError = signal('');
   readonly compareDetail = signal<ScriptConfigurationChangeLogDetail | null>(null);
   readonly editorFullscreen = signal(false);
-  readonly attachmentStatusMessage = signal('');
   readonly attachmentActionLoading = signal(false);
   readonly runStatusFilter = signal<'all' | 'passed' | 'failed' | 'running' | 'queued' | 'skipped'>('all');
 
   scriptId = 0;
+  private loadedFileVersion: string | null = null;
+  get returnToRuns(): boolean { return this.route.snapshot.queryParamMap.has("pausedRun"); }
   private bodyOverflowBeforeFullscreen = '';
   private htmlOverflowBeforeFullscreen = '';
 
@@ -83,7 +85,7 @@ export class ScriptConfiguration implements OnInit, OnDestroy {
     const detail = this.details();
     if (!detail) return [] as ScriptConfigurationResource[];
     const byKey = new Map<string, ScriptConfigurationResource>();
-    for (const resource of [...(detail.resources.javaConfigs || []), ...(detail.resources.jsonFiles || [])]) {
+    for (const resource of [...(detail.resources.yamlFiles || []), ...(detail.resources.jsonFiles || [])]) {
       if (this.getResourceLogicalName(resource).trim().toLowerCase() === 'base config') continue;
       const key = String(resource.resolvedPath || resource.reference || '').toLowerCase();
       if (key) byKey.set(key, resource);
@@ -160,8 +162,6 @@ export class ScriptConfiguration implements OnInit, OnDestroy {
     if (showLoader) {
       this.loading.set(true);
     }
-    this.loadError.set('');
-
     this.scriptService.getScriptConfiguration(this.scriptId).subscribe({
       next: (data) => {
         this.details.set(data);
@@ -177,7 +177,7 @@ export class ScriptConfiguration implements OnInit, OnDestroy {
         this.originalEditorContent.set('');
         this.changeHistory.set([]);
         this.selectedChangeLogId.set(null);
-        this.loadError.set(this.buildLoadErrorMessage(error));
+        this.messages.add({severity: 'error', summary: 'Unable to load configuration', detail: this.buildLoadErrorMessage(error)});
         this.loading.set(false);
       },
     });
@@ -191,7 +191,6 @@ export class ScriptConfiguration implements OnInit, OnDestroy {
       this.selectedEditablePath.set('');
       this.editorContent.set('');
       this.originalEditorContent.set('');
-      this.editorStatusMessage.set('No editable Java/JSON configuration files are currently linked to this script.');
       return;
     }
 
@@ -208,7 +207,7 @@ export class ScriptConfiguration implements OnInit, OnDestroy {
     }
 
     const resourceCandidates = [
-      ...(detail.resources.javaConfigs || []),
+      ...(detail.resources.yamlFiles || []),
       ...(detail.resources.jsonFiles || []),
     ];
     const byPath = new Map<string, ScriptConfigurationEditableFile>();
@@ -216,7 +215,7 @@ export class ScriptConfiguration implements OnInit, OnDestroy {
       if (!resource.resolvedPath || !resource.existsOnDisk) continue;
       const normalizedPath = String(resource.resolvedPath);
       if (byPath.has(normalizedPath)) continue;
-      const extension = normalizedPath.toLowerCase().endsWith('.json') ? 'json' : normalizedPath.toLowerCase().endsWith('.java') ? 'java' : '';
+      const extension = normalizedPath.toLowerCase().endsWith('.json') ? 'json' : /\.ya?ml$/i.test(normalizedPath) ? 'yaml' : '';
       if (!extension) continue;
       byPath.set(normalizedPath, {
         path: normalizedPath,
@@ -331,8 +330,14 @@ export class ScriptConfiguration implements OnInit, OnDestroy {
     return scriptStatus === filter || runStatus === filter;
   }
 
-  onEditableFileChange(path: string): void {
-    if (!path) return;
+  async onEditableFileChange(path: string): Promise<void> {
+    if (!path || this.editorSaving()) return;
+    if (this.hasUnsavedEditorChanges() && !await this.alerts.confirm({
+      title: 'Discard changes?',
+      message: 'Unsaved changes to the current file will be lost.',
+      acceptLabel: 'Discard',
+      danger: true,
+    })) return;
     this.selectedEditablePath.set(path);
     this.loadFileContent(path);
   }
@@ -340,10 +345,11 @@ export class ScriptConfiguration implements OnInit, OnDestroy {
   loadFileContent(filePath: string): void {
     if (!filePath) return;
     this.editorLoading.set(true);
-    this.editorStatusMessage.set('');
 
     this.scriptService.getScriptConfigurationFileContent(this.scriptId, filePath).subscribe({
       next: (response: ScriptConfigurationFileContent) => {
+        if (filePath !== this.selectedEditablePath()) return;
+        this.loadedFileVersion = response.lastModifiedAt ?? null;
         this.editorContent.set(response.content || '');
         this.originalEditorContent.set(response.content || '');
         this.editorLoading.set(false);
@@ -352,7 +358,7 @@ export class ScriptConfiguration implements OnInit, OnDestroy {
         this.editorContent.set('');
         this.originalEditorContent.set('');
         this.editorLoading.set(false);
-        this.editorStatusMessage.set(this.buildLoadErrorMessage(error));
+        this.messages.add({severity: 'error', summary: 'Unable to open file', detail: this.buildLoadErrorMessage(error)});
       },
     });
   }
@@ -363,31 +369,33 @@ export class ScriptConfiguration implements OnInit, OnDestroy {
     if (!selectedPath || this.editorSaving()) return;
 
     this.editorSaving.set(true);
-    this.editorStatusMessage.set('');
 
     this.scriptService.updateScriptConfigurationFile(this.scriptId, {
       path: selectedPath,
       content: this.editorContent(),
+      lastModifiedAt: this.loadedFileVersion,
     }).subscribe({
       next: (response) => {
         this.editorSaving.set(false);
         this.originalEditorContent.set(this.editorContent());
         const changedLines = Number(response?.changeSummary?.['changedLines'] || 0);
-        this.editorStatusMessage.set(changedLines > 0
-          ? `Saved successfully. ${changedLines} line(s) updated.`
-          : (response?.message || 'Saved successfully.'));
+        this.messages.add({
+          severity: 'success',
+          summary: 'Configuration saved',
+          detail: changedLines > 0 ? `${changedLines} lines updated.` : response?.message,
+        });
         this.loadConfiguration(false);
       },
       error: (error: HttpErrorResponse) => {
         this.editorSaving.set(false);
-        this.editorStatusMessage.set(this.buildLoadErrorMessage(error));
+        this.messages.add({severity: 'error', summary: 'Unable to save configuration', detail: this.buildLoadErrorMessage(error)});
       },
     });
   }
 
   resetEditorContent(): void {
     this.editorContent.set(this.originalEditorContent());
-    this.editorStatusMessage.set('Changes reverted to the last saved version.');
+    this.messages.add({severity: 'info', summary: 'Unsaved changes reverted'});
   }
 
   openEditorFullscreen(): void {
@@ -442,18 +450,6 @@ export class ScriptConfiguration implements OnInit, OnDestroy {
     return selected ? this.getFileOptionLabel(selected) : 'Configuration File';
   }
 
-  getScriptMethod(detail: ScriptConfigurationDetail): string {
-    const configured = String(detail.script.methodName || '').trim();
-    const testMethods = detail.java?.testMethods || [];
-    if (testMethods.length > 0) {
-      const primary = configured && testMethods.includes(configured) ? configured : testMethods[0];
-      return testMethods.length === 1 ? primary : `${primary} + ${testMethods.length - 1} tests`;
-    }
-    if (configured && configured !== '-') return configured;
-    const methods = detail.java?.methods || [];
-    return methods.length > 0 ? methods[0] : '-';
-  }
-
   getChangedLines(change: ScriptConfigurationChangeLog): number {
     const summary = change.changeSummary as { changedLines?: number } | undefined;
     return Number(summary?.changedLines || 0);
@@ -501,7 +497,6 @@ export class ScriptConfiguration implements OnInit, OnDestroy {
 
     this.compareDialogVisible.set(true);
     this.compareDialogLoading.set(true);
-    this.compareDialogError.set('');
     this.compareDetail.set(null);
 
     this.scriptService.getScriptConfigurationChangeDetail(this.scriptId, change.id).subscribe({
@@ -511,7 +506,8 @@ export class ScriptConfiguration implements OnInit, OnDestroy {
       },
       error: (error: HttpErrorResponse) => {
         this.compareDialogLoading.set(false);
-        this.compareDialogError.set(this.buildLoadErrorMessage(error));
+        this.compareDialogVisible.set(false);
+        this.messages.add({severity: 'error', summary: 'Unable to load comparison', detail: this.buildLoadErrorMessage(error)});
       },
     });
   }
@@ -519,7 +515,6 @@ export class ScriptConfiguration implements OnInit, OnDestroy {
   closeCompareDialog(): void {
     this.compareDialogVisible.set(false);
     this.compareDialogLoading.set(false);
-    this.compareDialogError.set('');
     this.compareDetail.set(null);
   }
 
@@ -645,7 +640,6 @@ export class ScriptConfiguration implements OnInit, OnDestroy {
     }
 
     this.attachmentActionLoading.set(true);
-    this.attachmentStatusMessage.set('');
 
     this.scriptService.getScriptConfigurationAttachment(this.scriptId, attachmentPath, mode).subscribe({
       next: (blob) => {
@@ -666,7 +660,7 @@ export class ScriptConfiguration implements OnInit, OnDestroy {
       },
       error: () => {
         this.attachmentActionLoading.set(false);
-        this.attachmentStatusMessage.set('Unable to open/download this attachment right now.');
+        this.messages.add({severity: 'error', summary: 'Unable to retrieve attachment'});
       },
     });
   }
@@ -727,17 +721,14 @@ export class ScriptConfiguration implements OnInit, OnDestroy {
     const displayName = this.getResourceDisplayName(resource);
     const lowerName = displayName.toLowerCase();
     if (lowerName.endsWith('.json')) return 'script json';
-    if (lowerName === 'htmlpath.java') return 'HTML Path Locators';
-    if (lowerName === 'baseconfig.java') return 'Base Config';
+    if (/\.ya?ml$/.test(lowerName)) return 'Scenario YAML';
     if (lowerName.includes('common') && lowerName.includes('config')) return 'Common Configuration';
-    if (lowerName.endsWith('.java')) return 'Java Configuration';
     return 'Configuration File';
   }
 
   private coreResourcePriority(resource: ScriptConfigurationResource): number {
     const logicalName = this.getResourceLogicalName(resource).trim().toLowerCase();
-    if (logicalName === 'script java file') return 10;
-    if (logicalName === 'script java config file') return 20;
+    if (logicalName === 'scenario yaml') return 10;
     if (logicalName === 'script json') return 30;
     if (logicalName === 'base config') return 40;
     return 100;
@@ -745,7 +736,7 @@ export class ScriptConfiguration implements OnInit, OnDestroy {
 
   getResourceKindLabel(resource: ScriptConfigurationResource): string {
     const sourceValue = String(resource.resolvedPath || resource.reference || '').trim().toLowerCase();
-    if (sourceValue.endsWith('.java')) return 'JAVA';
+    if (/\.ya?ml$/.test(sourceValue)) return 'YAML';
     if (sourceValue.endsWith('.json')) return 'JSON';
     if (sourceValue.endsWith('.xml')) return 'XML';
     if (sourceValue.endsWith('.pdf')) return 'PDF';

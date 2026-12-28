@@ -1,15 +1,11 @@
-<app-alert-overlay [showConfirm]="false" toastPosition="top-center" />
-
 <div class="login-page">
   <header class="login-topbar">
     <div class="brand">
-      <div class="brand-mark">N</div>
+      <img class="brand-mark noesis-logo-image" src="assets/images/noesis-logo.jpg" alt="" />
       <div class="brand-name">
         NOESIS
-        <sup class="brand-module">{{platformName}}</sup>
+        <sup class="brand-module">Manager</sup>
       </div>
-      <div class="brand-divider"></div>
-      <div class="brand-sub">BY DROGEVATE</div>
     </div>
   </header>
 
@@ -90,11 +86,18 @@
             </div>
           </div>
 
+          @if (mfaRequired()) {
+            <div class="form-field"><label for="mfaCode">Authenticator code</label><div class="field-control"><i class="pi pi-shield"></i><input pInputText id="mfaCode" name="mfaCode" [(ngModel)]="mfaCode" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="6-digit code" /></div></div>
+          }
           <button type="submit" class="sign-in-btn" [disabled]="loading()">
             <span>{{ loading() ? 'Signing in...' : 'Log in' }}</span>
             <i class="pi pi-sign-in"></i>
           </button>
         </form>
+        @if (gateway.data()?.sso?.enabled) {
+          <div class="sso-divider"><span>or continue with</span></div>
+          <a class="sso-btn" [href]="gateway.data()?.sso?.authUrl"><i class="pi pi-microsoft"></i><span>{{gateway.data()?.sso?.provider}}</span></a>
+        }
       </div>
     </section>
   </main>

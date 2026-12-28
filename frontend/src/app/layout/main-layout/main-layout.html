@@ -3,9 +3,7 @@
   <aside class="sidebar">
     <div class="sidebar-header">
       <div class="logo">
-        <div class="logo-icon-box">
-          <span class="logo-letter">N</span>
-        </div>
+        <img class="logo-icon-box noesis-logo-image" src="assets/images/noesis-logo.jpg" [alt]="sidebarCollapsed() ? workspaceName() : ''" />
         @if (!sidebarCollapsed()) {
           <span class="logo-text">{{workspaceName()}}</span>
         }
@@ -25,13 +23,18 @@
 
     <div class="sidebar-footer">
       @if (auth.user(); as user) {
-        <div class="sidebar-user" [class.compact]="sidebarCollapsed()" [pTooltip]="sidebarCollapsed() ? user.fullName : ''" tooltipPosition="right">
-          <p-avatar [label]="!user.avatarUrl ? getUserInitials(user.fullName) : ''" [image]="user.avatarUrl || undefined" shape="circle" [style]="{ 'width': '54px', 'height': '54px', 'background': 'var(--noesis-primary)', 'color': '#fff', 'font-weight': '700', 'font-size': '1.2rem' }" />
-          @if (!sidebarCollapsed()) {
-            <div class="sidebar-user-info">
-              <span class="sidebar-user-name">{{ user.fullName }}</span>
-            </div>
-          }
+        <div class="workspace-account">
+          <button type="button" class="account-trigger" aria-label="Account menu" aria-haspopup="menu" (click)="accountMenu.toggle($event)">
+            <p-avatar [label]="!user.avatarUrl ? getUserInitials(user.fullName) : ''" [image]="user.avatarUrl || undefined" shape="circle" styleClass="workspace-avatar" />
+            @if (!sidebarCollapsed()) {
+              <span class="account-name" [title]="user.fullName">{{ user.fullName }}</span>
+              <i class="pi pi-angle-up" aria-hidden="true"></i>
+            }
+          </button>
+          <p-menu #accountMenu [model]="userMenuItems" [popup]="true" appendTo="body" />
+          <a class="workspace-switch" routerLink="/my-apps" aria-label="Switch application" pTooltip="My Apps" tooltipPosition="right">
+            <i class="pi pi-th-large" aria-hidden="true"></i>
+          </a>
         </div>
       }
 
@@ -184,6 +187,15 @@
   </div>
 </p-dialog>
 
+<!-- MFA Settings Dialog -->
+<p-dialog header="Multi-factor Authentication" [(visible)]="mfaVisible" [modal]="true" [style]="{width:'440px'}" [draggable]="false">
+  <div style="display:flex;flex-direction:column;gap:12px;">
+    <p style="margin:0;color:var(--text-color-secondary);font-size:.82rem;line-height:1.5;">Protect your Noesis account with a time-based authenticator code.</p>
+    @if (!mfaSecret) { <p-button label="Set up authenticator" icon="pi pi-shield" (onClick)="setupMfa()" [loading]="mfaLoading" styleClass="w-full" [style]="{width:'100%'}" /> }
+    @if (mfaSecret) { <div style="padding:12px;border:1px solid var(--surface-border);border-radius:8px;"><small style="display:block;color:var(--text-color-secondary);margin-bottom:6px;">Authenticator secret</small><code style="word-break:break-all;">{{mfaSecret}}</code></div><input pInputText [(ngModel)]="mfaCode" maxlength="6" placeholder="Enter 6-digit code" style="width:100%;" /><p-button label="Enable MFA" icon="pi pi-check" (onClick)="enableMfa()" [loading]="mfaLoading" styleClass="w-full" [style]="{width:'100%'}" /> }
+    <p-button label="Disable MFA" icon="pi pi-times" severity="danger" [text]="true" (onClick)="disableMfa()" styleClass="w-full" [style]="{width:'100%'}" />
+  </div>
+</p-dialog>
 <!-- Command Palette Dialog -->
 <p-dialog [(visible)]="showCommandPalette" [modal]="true" [showHeader]="false" [closable]="true" 
           [style]="{ width: '600px', 'max-height': '500px' }" styleClass="command-palette-dialog" 
@@ -233,4 +245,3 @@
 </p-dialog>
 
 <!-- Shared Alert Overlay -->
-<app-alert-overlay [showConfirm]="false" />

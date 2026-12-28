@@ -28,6 +28,10 @@ export class ScriptService {
     return this.http.get<Script[]>(this.apiUrl, { params });
   }
 
+  getTargets(): Observable<string[]> {
+    return this.http.get<string[]>(this.apiUrl + "/targets");
+  }
+
   getCategories(): Observable<ScriptCategory[]> {
     return this.http.get<ScriptCategory[]>(`${this.apiUrl}/categories`);
   }
@@ -46,7 +50,7 @@ export class ScriptService {
     return this.http.get<ScriptConfigurationFileContent>(`${this.apiUrl}/${scriptId}/configuration/file-content`, { params });
   }
 
-  updateScriptConfigurationFile(scriptId: number, payload: { path: string; content: string }): Observable<{
+  updateScriptConfigurationFile(scriptId: number, payload: { path: string; content: string; lastModifiedAt?: string | null }): Observable<{
     message: string;
     changed: boolean;
     file?: {

@@ -32,8 +32,8 @@
     <div class="stat-card">
       <div class="stat-icon parallel"><i class="pi pi-sitemap"></i></div>
       <div class="stat-info">
-        <p class="stat-value">{{ parallelCount() }}</p>
-        <p class="stat-label">Parallel Suites</p>
+        <p class="stat-value">{{ readyCount() }}</p>
+        <p class="stat-label">Ready to Run</p>
       </div>
     </div>
     <div class="stat-card">
@@ -54,14 +54,14 @@
       </p-iconfield>
 
       <p-select
-        [options]="filterModeOptions"
-        [(ngModel)]="filterMode"
+        [options]="readinessOptions"
+        [(ngModel)]="readinessFilter"
         optionLabel="label"
         optionValue="value"
         appendTo="body"
-        placeholder="Execution Mode"
-        [styleClass]="filterMode !== null ? 'filter-select has-value' : 'filter-select'"
-        [showClear]="filterMode !== null"
+        placeholder="Readiness"
+        [styleClass]="readinessFilter !== null ? 'filter-select has-value' : 'filter-select'"
+        [showClear]="readinessFilter !== null"
         (onChange)="applyFilters()"
       />
 
@@ -96,7 +96,7 @@
             <th class="col-expand"></th>
             <th class="col-name">Suite Name</th>
             <th class="col-scripts">Scripts</th>
-            <th class="col-mode">Mode</th>
+            <th class="col-mode">Readiness</th>
             <th class="col-lastrun">Last Run</th>
             <th class="col-tags">Tags</th>
             <th class="col-created">Created</th>
@@ -140,16 +140,16 @@
               </div>
             </td>
             <td class="col-mode">
-              <div class="mode-pill" [class.parallel]="suite.isParallel" [class.sequential]="!suite.isParallel">
-                <i [class]="suite.isParallel ? 'pi pi-arrows-h' : 'pi pi-arrow-right'"></i>
-                <span>{{ suite.isParallel ? 'Parallel' : 'Sequential' }}</span>
-              </div>
+              <p-tag [value]="isReady(suite) ? 'Ready' : 'Needs review'" [severity]="isReady(suite) ? 'success' : 'warn'" />
+              @if (suite.unavailableScriptCount) {
+                <small class="suite-unavailable">{{ suite.unavailableScriptCount }} unavailable</small>
+              }
             </td>
             <td class="col-lastrun">
-              <div class="lastrun-cell" *ngIf="suite.lastRunStatus">
+              <a class="lastrun-cell" *ngIf="suite.lastRunId && suite.lastRunStatus" [routerLink]="['/run', suite.lastRunId]" aria-label="Open latest execution">
                 <p-tag [value]="getStatusLabel(suite.lastRunStatus)" [severity]="getStatusSeverity(suite.lastRunStatus)" />
                 <span class="lastrun-time">{{ timeAgo(suite.lastRunAt!) }}</span>
-              </div>
+              </a>
               <span class="text-muted" *ngIf="!suite.lastRunStatus">Never run</span>
             </td>
             <td class="col-tags">
@@ -170,7 +170,7 @@
             <td class="col-actions">
               <div class="actions-group">
                 @if (auth.canRun()) {
-                  <p-button icon="pi pi-bolt" [text]="true" styleClass="row-action-btn run-btn" pTooltip="Run Suite" tooltipPosition="bottom" (onClick)="runSuite(suite)" [disabled]="(suite.scriptCount || 0) === 0" />
+                  <p-button icon="pi pi-bolt" ariaLabel="Run Suite" [text]="true" styleClass="row-action-btn run-btn" pTooltip="Run Suite" tooltipPosition="bottom" (onClick)="runSuite(suite)" [disabled]="!isReady(suite)" />
                 }
                 <p-button icon="pi pi-eye" [text]="true" styleClass="row-action-btn" pTooltip="View Details" tooltipPosition="bottom" (onClick)="viewDetail(suite)" />
                 <p-button icon="pi pi-history" [text]="true" styleClass="row-action-btn" pTooltip="Activity" tooltipPosition="bottom" (onClick)="openSuiteAudit(suite, $event)" />
@@ -198,12 +198,8 @@
                     </div>
                     <div class="expanded-meta-badges">
                       <div class="meta-badge">
-                        <i [class]="suite.isParallel ? 'pi pi-arrows-h' : 'pi pi-arrow-right'"></i>
-                        <span>{{ suite.isParallel ? 'Parallel' : 'Sequential' }}</span>
-                      </div>
-                      <div class="meta-badge" *ngIf="suite.isParallel">
-                        <i class="pi pi-microchip"></i>
-                        <span>{{ suite.threadCount }} threads</span>
+                        <i class="pi pi-arrow-right"></i>
+                        <span>Sequential</span>
                       </div>
                     </div>
                   </div>
@@ -246,8 +242,8 @@
               <div class="empty-state">
                 <i class="pi pi-sitemap"></i>
                 <h3>No test suites found</h3>
-                <p>{{ searchTerm || filterMode ? 'Try adjusting your search or filters.' : 'Create your first test suite to get started.' }}</p>
-                @if (!searchTerm && !filterMode && auth.canEdit()) {
+                <p>{{ searchTerm || readinessFilter ? 'Try adjusting your search or filters.' : 'Create your first test suite to get started.' }}</p>
+                @if (!searchTerm && !readinessFilter && auth.canEdit()) {
                   <p-button label="Create Your First Suite" icon="pi pi-plus" (onClick)="openCreate()" />
                 }
               </div>
@@ -264,7 +260,7 @@
   [header]="editing ? 'Edit Suite' : 'Create Suite'"
   [(visible)]="dialogVisible"
   [modal]="true"
-  [style]="{ width: '620px' }"
+  [style]="{ width: 'min(670px, 94vw)' }"
   [draggable]="false"
 >
   <div class="suite-form">
@@ -279,10 +275,12 @@
     </div>
 
     <div class="form-field">
-      <label>Scripts</label>
+      <label for="suiteScripts">Scripts</label>
       <p-multiSelect
+        inputId="suiteScripts"
         [options]="allScripts()"
-        [(ngModel)]="form.scriptIds"
+        [ngModel]="form.scriptIds"
+        (ngModelChange)="changeScriptSelection($event)"
         optionLabel="name"
         optionValue="id"
         placeholder="Select scripts"
@@ -293,22 +291,25 @@
       />
     </div>
 
-    <div class="form-row">
-      <div class="form-field flex-1">
-        <label>Execution Mode</label>
-        <div class="toggle-group">
-          <p-toggleSwitch [(ngModel)]="form.isParallel" />
-          <span class="toggle-label">{{ form.isParallel ? 'Parallel Execution' : 'Sequential Execution' }}</span>
+    @if (form.scriptIds.length) {
+      <div class="form-field">
+        <div class="suite-order-heading">
+          <strong>Execution order</strong>
+          <small>Prerequisites run before dependent scenarios.</small>
         </div>
+        <ol class="suite-order">
+          @for (id of form.scriptIds; track id; let i = $index) {
+            <li>
+              <span class="script-order">{{ i + 1 }}</span>
+              <span class="ordered-script-name">{{ scriptNames().get(id) ?? ('Unavailable scenario #' + id) }}</span>
+              <p-button icon="pi pi-arrow-up" [text]="true" size="small" [ariaLabel]="'Move scenario ' + (i + 1) + ' up'" [disabled]="i === 0" (onClick)="moveScript(i, -1)" />
+              <p-button icon="pi pi-arrow-down" [text]="true" size="small" [ariaLabel]="'Move scenario ' + (i + 1) + ' down'" [disabled]="i === form.scriptIds.length - 1" (onClick)="moveScript(i, 1)" />
+              <p-button icon="pi pi-times" [text]="true" size="small" [ariaLabel]="'Remove scenario ' + (i + 1)" (onClick)="removeScript(id)" />
+            </li>
+          }
+        </ol>
       </div>
-
-      @if (form.isParallel) {
-        <div class="form-field thread-field">
-          <label>Thread Count</label>
-          <p-inputNumber [(ngModel)]="form.threadCount" [min]="1" [max]="20" [showButtons]="true" buttonLayout="horizontal" incrementButtonIcon="pi pi-plus" decrementButtonIcon="pi pi-minus" [style]="{ width: '100%' }" />
-        </div>
-      }
-    </div>
+    }
 
     <div class="form-field">
       <label>Tags</label>
@@ -360,7 +361,7 @@
       <div class="detail-meta-grid">
         <div class="detail-meta-item">
           <span class="meta-label">Mode</span>
-          <span class="meta-val">{{ suite.isParallel ? 'Parallel (' + suite.threadCount + ' threads)' : 'Sequential' }}</span>
+          <span class="meta-val">Sequential</span>
         </div>
         <div class="detail-meta-item">
           <span class="meta-label">Created By</span>
@@ -507,6 +508,4 @@
     </div>
   }
 </p-dialog>
-
-<app-alert-overlay [showConfirm]="false" />
 

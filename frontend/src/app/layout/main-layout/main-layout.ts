@@ -1,4 +1,5 @@
-import { Component, OnInit, OnDestroy, signal, computed, HostListener } from '@angular/core';
+import { Component, DestroyRef, inject, OnInit, OnDestroy, signal, computed, HostListener } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { CommonModule } from '@angular/common';
 import { RouterModule, RouterOutlet, Router } from '@angular/router';
 import { HttpClient } from '@angular/common/http';
@@ -16,25 +17,25 @@ import { FileUploadModule } from 'primeng/fileupload';
 import { IconFieldModule } from 'primeng/iconfield';
 import { InputIconModule } from 'primeng/inputicon';
 import { MessageService } from 'primeng/api';
-import { AlertOverlayComponent } from '../../components/alert-overlay/alert-overlay';
 import { AuthService } from '../../services/auth.service';
 import { ThemePresetName, ThemeService } from '../../services/theme.service';
 import { ExecutionService } from '../../services/execution.service';
 import { NotificationService } from '../../services/notification.service';
+import { finalize } from 'rxjs';
 import { environment } from '../../../environments/environment';
 
 @Component({
   selector: 'app-main-layout',
   standalone: true,
-  imports: [CommonModule, RouterModule, RouterOutlet, FormsModule, ButtonModule, TooltipModule, AvatarModule, MenuModule, RippleModule, DialogModule, InputTextModule, PasswordModule, DividerModule, FileUploadModule, IconFieldModule, InputIconModule, AlertOverlayComponent],
-  providers: [MessageService],
+  imports: [CommonModule, RouterModule, RouterOutlet, FormsModule, ButtonModule, TooltipModule, AvatarModule, MenuModule, RippleModule, DialogModule, InputTextModule, PasswordModule, DividerModule, FileUploadModule, IconFieldModule, InputIconModule],
   templateUrl: './main-layout.html',
   styleUrl: './main-layout.scss',
 })
 export class MainLayout implements OnInit, OnDestroy {
+  private readonly destroyRef = inject(DestroyRef);
   sidebarCollapsed = signal(false);
   activeProduct = signal<'csd-studio' | 'tenant-provisioning' | null>(null);
-  workspaceName = computed(() => this.activeProduct() === 'csd-studio' ? 'CSD Studio' : this.activeProduct() === 'tenant-provisioning' ? 'Tenant Provisioning' : 'Noesis');
+  workspaceName = computed(() => this.activeProduct() === 'csd-studio' ? 'CSD Studio' : this.activeProduct() === 'tenant-provisioning' ? 'Tenant Provisioning' : 'NOESIS Manager');
   showThemeMenu = false;
   showNotifications = false;
   showCommandPalette = false;
@@ -53,12 +54,16 @@ export class MainLayout implements OnInit, OnDestroy {
 
   navItems = computed(() => {
     const product = this.activeProduct();
+    const adminItems = this.auth.isAdmin() ? [
+      { label: 'User Management', icon: 'pi pi-users', route: '/users' },
+    ] : [];
     if (product) {
       return [
         { label: product === 'csd-studio' ? 'CSD Studio' : 'Tenant Provisioning', icon: product === 'csd-studio' ? 'pi pi-file-edit' : 'pi pi-cog', route: '/product/' + product },
-        { label: 'Switch Application', icon: 'pi pi-th-large', route: '/' }
+        ...adminItems,
       ];
     }
+    if (!this.auth.user()?.platformAccess?.includes('test-automation')) return adminItems;
 
     const items = [
       { label: 'Dashboard', icon: 'pi pi-home', route: '/dashboard' },
@@ -72,11 +77,7 @@ export class MainLayout implements OnInit, OnDestroy {
 
       items.push({ label: 'History', icon: 'pi pi-history', route: '/history' });
 
-    if (this.auth.isAdmin()) {
-      items.push({ label: 'User Management', icon: 'pi pi-users', route: '/users' });
-    }
-
-    return items;
+    return [...items, ...adminItems];
   });
 
   profileVisible = false;
@@ -85,9 +86,11 @@ export class MainLayout implements OnInit, OnDestroy {
 
   profileForm = { fullName: '', email: '', avatarUrl: '' };
   passwordForm = { currentPassword: '', newPassword: '', confirmPassword: '' };
+  mfaVisible = false; mfaSecret = ''; mfaCode = ''; mfaLoading = false;
 
   userMenuItems = [
     { label: 'Profile Settings', icon: 'pi pi-user-edit', command: () => this.openProfile() },
+    { label: 'Security & MFA', icon: 'pi pi-shield', command: () => { this.mfaVisible = true; } },
     { separator: true },
     { label: 'Logout', icon: 'pi pi-sign-out', command: () => this.auth.logout() }
   ];
@@ -105,16 +108,16 @@ export class MainLayout implements OnInit, OnDestroy {
   ngOnInit() {
     const productMatch = this.router.url.match(/^\/product\/(csd-studio|tenant-provisioning)/);
     this.activeProduct.set(productMatch ? productMatch[1] as 'csd-studio' | 'tenant-provisioning' : null);
-    if (this.activeProduct()) return;
+    if (this.activeProduct() || !this.auth.user()?.platformAccess?.includes('test-automation')) return;
 
     // Load historical notifications from database on init
-    this.notificationService.load();
+    this.notificationService.load(30, true);
     
     // Bulletproof Auto-Refresh: Fetch DB notifications every 15 seconds
-    this.pollingInterval = setInterval(() => this.notificationService.load(), 15000);
+    this.pollingInterval = setInterval(() => this.notificationService.load(30, true), 15000);
 
     this.executionService.initGlobalSocket();
-    this.executionService.globalRunUpdates.subscribe((data) => {
+    this.executionService.globalRunUpdates.pipe(takeUntilDestroyed(this.destroyRef)).subscribe((data) => {
       const normalizedStatus = String(data.status || '').toLowerCase();
       const severity = normalizedStatus === 'passed' ? 'success' : (normalizedStatus === 'stopped' ? 'warn' : 'error');
       const summary = normalizedStatus === 'passed'
@@ -140,7 +143,7 @@ export class MainLayout implements OnInit, OnDestroy {
       this.notificationService.unreadCount.update(c => c + 1);
 
       // Sync the exact DB IDs gracefully in the background 2 seconds later
-      setTimeout(() => this.notificationService.load(), 2000);
+      setTimeout(() => this.notificationService.load(30, true), 2000);
     });
   }
 
@@ -278,6 +281,41 @@ export class MainLayout implements OnInit, OnDestroy {
     });
   }
 
+  setupMfa(): void {
+    this.mfaLoading = true;
+    this.auth.setupMfa().pipe(finalize(() => this.mfaLoading = false)).subscribe({
+      next: response => {
+        this.mfaSecret = response.secret;
+        this.messageService.add({severity: 'info', summary: 'Authenticator setup', detail: 'Add this secret to your authenticator app, then enter its 6-digit code.'});
+      },
+      error: error => this.messageService.add({severity: 'error', summary: 'Unable to set up MFA', detail: error.error?.error}),
+    });
+  }
+
+  enableMfa(): void {
+    if (!this.mfaCode) return;
+    this.mfaLoading = true;
+    this.auth.enableMfa(this.mfaCode).pipe(finalize(() => this.mfaLoading = false)).subscribe({
+      next: () => {
+        this.mfaSecret = '';
+        this.mfaCode = '';
+        this.messageService.add({severity: 'success', summary: 'Multi-factor authentication enabled'});
+      },
+      error: error => this.messageService.add({severity: 'error', summary: 'Unable to enable MFA', detail: error.error?.error || 'Invalid code.'}),
+    });
+  }
+
+  disableMfa(): void {
+    if (!this.passwordForm.currentPassword) {
+      this.messageService.add({severity: 'warn', summary: 'Current password required', detail: 'Enter your current password to disable MFA.'});
+      return;
+    }
+    this.mfaLoading = true;
+    this.auth.disableMfa(this.passwordForm.currentPassword).pipe(finalize(() => this.mfaLoading = false)).subscribe({
+      next: () => this.messageService.add({severity: 'success', summary: 'Multi-factor authentication disabled'}),
+      error: error => this.messageService.add({severity: 'error', summary: 'Unable to disable MFA', detail: error.error?.error}),
+    });
+  }
   updatePassword() {
     if (!this.passwordForm.currentPassword || !this.passwordForm.newPassword) return;
     if (this.passwordForm.newPassword !== this.passwordForm.confirmPassword) {

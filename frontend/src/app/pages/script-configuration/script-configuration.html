@@ -6,6 +6,7 @@
     </a>
 
     <div class="topbar-actions">
+      @if (returnToRuns) { <a pButton icon="pi pi-play" label="Return to paused run" routerLink="/running-now"></a> }
       <p-button
         icon="pi pi-sync"
         label="Refresh"
@@ -26,7 +27,7 @@
     <div class="state-card loading">
       <i class="pi pi-spin pi-spinner"></i>
       <h3>Loading script configuration</h3>
-      <p>Collecting Java dependencies, linked resources, and execution intelligence.</p>
+      <p>Loading the scenario, linked resources and execution history.</p>
     </div>
   } @else if (details(); as vm) {
     <section class="hero-card">
@@ -38,12 +39,12 @@
         </div>
 
         <h1>{{ vm.script.name }}</h1>
-        <p class="subline">{{ vm.script.className }}</p>
+        <p class="subline">{{ vm.script.filePath }}</p>
 
         <div class="meta-grid">
           <div class="meta-item">
-            <span class="key">Method</span>
-            <span class="val">{{ getScriptMethod(vm) }}</span>
+            <span class="key">Scenario steps</span>
+            <span class="val">{{ (vm.yaml?.stepNames ?? []).length }}</span>
           </div>
           <div class="meta-item">
             <span class="key">Registered By</span>
@@ -62,13 +63,13 @@
             <span class="val monospaced">{{ vm.script.resolvedFilePath || vm.script.filePath }}</span>
           </div>
           <div class="meta-item actions">
-            <button type="button" class="mini-action" (click)="copyText(vm.script.className)">
+            <button type="button" class="mini-action" (click)="copyText(vm.script.filePath)">
               <i class="pi pi-copy"></i>
-              <span>Copy Class</span>
+              <span>Copy relative path</span>
             </button>
             <button type="button" class="mini-action" (click)="copyText(vm.script.resolvedFilePath || vm.script.filePath)">
               <i class="pi pi-copy"></i>
-              <span>Copy Path</span>
+              <span>Copy full path</span>
             </button>
           </div>
         </div>
@@ -168,9 +169,7 @@
                 }
               }
             </div>
-            @if (attachmentStatusMessage()) {
-              <p class="attachment-status">{{ attachmentStatusMessage() }}</p>
-            }
+
           </div>
         </div>
       </p-card>
@@ -182,7 +181,7 @@
         </div>
 
         @if (editableFiles().length === 0) {
-          <div class="table-empty">No editable `.java` or `.json` configuration files are linked to this script.</div>
+          <div class="table-empty">No editable YAML or JSON files are linked to this scenario.</div>
         } @else {
           <div class="editor-toolbar">
             <label for="config-editor-file-select">Editable File</label>
@@ -220,9 +219,6 @@
             </div>
           </div>
 
-          @if (editorStatusMessage()) {
-            <p class="editor-status">{{ editorStatusMessage() }}</p>
-          }
 
           <p class="editor-hint">Click inside the editor area to open full-screen editing mode.</p>
           <textarea
@@ -486,8 +482,6 @@
     >
       @if (compareDialogLoading()) {
         <div class="compare-state">Loading comparison...</div>
-      } @else if (compareDialogError()) {
-        <div class="compare-state error">{{ compareDialogError() }}</div>
       } @else if (compareDetail(); as detail) {
         <div class="compare-head">
           <strong>{{ detail.fileName }}</strong>
@@ -539,9 +533,7 @@
       <i class="pi pi-file-excel"></i>
       <h3>Script configuration not available</h3>
       <p>The selected script could not be loaded or no longer exists.</p>
-      @if (loadError()) {
-        <p class="error-detail">{{ loadError() }}</p>
-      }
+
       <a pButton routerLink="/scripts" label="Back to Scripts" icon="pi pi-arrow-left"></a>
     </div>
   }

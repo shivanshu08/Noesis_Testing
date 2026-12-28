@@ -42,116 +42,86 @@ import jakarta.mail.internet.MimeMultipart;
 class ExecutionSupportFeature extends UserManagementFeature {
   private static final Object AUTOMATION_WORKSPACE_LOCK = new Object();
 
-  protected void startExecution(int runId, String runName, String testngXml, List<Map<String, Object>> scripts) {
-    startExecution(runId, runName, testngXml, scripts, null, false);
+  protected final Map<Integer,PlaywrightRun> playwrightControls = new java.util.HashMap<>();
+
+  protected Path playwrightReports(int id) {
+    return Path.of(env.value("PLAYWRIGHT_REPORTS_PATH",".noesis-playwright-reports")).toAbsolutePath().normalize().resolve("run-"+id);
   }
 
-  protected void resumeExecution(int runId, String runName, String testngXml, List<Map<String, Object>> scripts, Path workspace) {
-    startExecution(runId, runName, testngXml, scripts, workspace, true);
-  }
-
-  protected void startExecution(int runId, String runName, String testngXml, List<Map<String, Object>> scripts, Path existingWorkspace, boolean resumed) {
-    CompletableFuture.runAsync(() -> {
-      StringBuilder out = new StringBuilder();
-      Path workspace = null;
-      try {
-        workspace = existingWorkspace == null ? resolveExecutionWorkspace(runId) : existingWorkspace;
-        Path suiteFile = workspace.resolve("noesis-testng-run-" + runId + ".xml");
-        Files.createDirectories(workspace);
-        if (!Files.exists(workspace.resolve("pom.xml"))) throw new IOException("Automation workspace is missing pom.xml: " + workspace);
-        Files.writeString(suiteFile, testngXml);
-        Map<String, Object> startMetadata = new LinkedHashMap<>();
-        startMetadata.put("executionSource", env.value("ST_AUTOMATION_SOURCE", "git"));
-        startMetadata.put("gitRepoUrl", gitRepositoryUrl());
-        startMetadata.put("gitRepoName", gitRepositoryName());
-        startMetadata.put("gitBranch", env.value("ST_AUTOMATION_GIT_BRANCH", "main"));
-        startMetadata.put("appUrl", env.value("ST_AUTOMATION_APP_URL", ""));
-        startMetadata.put("workspacePath", workspace.toString());
-        startMetadata.put("suiteFilePath", suiteFile.toString());
-        startMetadata.put("suiteFileName", suiteFile.getFileName().toString());
-        startMetadata.put("reportsDirectory", surefireReportsDirectory(workspace).toString());
-        startMetadata.put(resumed ? "resumedAt" : "startedAt", Instant.now().toString());
-        startMetadata.put("processMode", resumed ? "resumed-fresh-maven-process" : "initial-maven-process");
-        db.update("UPDATE execution_runs SET run_metadata = COALESCE(run_metadata, '{}'::jsonb) || ?::jsonb WHERE id = ?",
-            json(startMetadata), runId);
-        if (isRunInStatus(runId, "paused", "stopped")) {
-          logExecution(runId, "INFO", "Execution worker prepared the workspace but did not start Maven because the run is " + (isRunInStatus(runId, "paused") ? "paused" : "stopped") + ".");
-          return;
-        }
-        db.update("UPDATE execution_runs SET status = 'running'::run_status, completed_at = NULL WHERE id = ?", runId);
-        logExecution(runId, "INFO", (resumed ? "Execution resumed for " : "Execution started for ") + runName + ".");
-        logExecution(runId, "INFO", "Workspace: " + workspace.toAbsolutePath());
-        Files.deleteIfExists(pauseSignalPath(workspace, runId));
-        injectPauseResumeListener(workspace);
-        db.update("UPDATE execution_results SET status = 'running'::result_status, started_at = NOW() WHERE run_id = ?", runId);
-        List<String> command = mavenCommand();
-        command.add("test");
-        applyBrowserVisibilityDefaults(command);
-        command.add("-Dsurefire.suiteXmlFiles=" + suiteFile.toAbsolutePath());
-        command.add("-Dnoesis.run.id=" + runId);
-        logExecution(runId, "INFO", "Command: " + String.join(" ", command));
-        ProcessBuilder pb = new ProcessBuilder(command);
-        pb.directory(workspace.toFile());
-        if (!env.value("MAVEN_HOME", "").isBlank()) pb.environment().put("MAVEN_HOME", env.value("MAVEN_HOME", ""));
-        applyBrowserVisibilityEnvironment(pb);
-        pb.redirectErrorStream(true);
-        Process p = pb.start();
-        activeProcesses.put(runId, p);
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
-          String line;
-          while ((line = reader.readLine()) != null) {
-            out.append(line).append(System.lineSeparator());
-            logExecution(runId, severity(line), line);
-          }
-        }
-        long timeoutMinutes = Long.parseLong(env.value("EXECUTION_TIMEOUT_MINUTES", "90"));
-        boolean finished = p.waitFor(timeoutMinutes, TimeUnit.MINUTES);
-        if (!finished) {
-          p.destroyForcibly();
-          throw new IOException("Execution timed out after " + timeoutMinutes + " minutes.");
-        }
-        int exit = p.exitValue();
-        activeProcesses.remove(runId);
-        if (isRunInStatus(runId, "paused", "stopped")) {
-          logExecution(runId, "INFO", "Execution process ended after an operator control action.");
-          return;
-        }
-        ResultSummary summary = finalSummary(exit, out.toString(), workspace, scripts.size());
-        String status = exit == 0 && summary.failed == 0 && summary.errors == 0 ? "passed" : "failed";
-        db.update("UPDATE execution_runs SET status = ?::run_status, passed_count = ?, failed_count = ?, error_count = ?, skipped_count = ?, completed_at = NOW(), duration_ms = EXTRACT(EPOCH FROM (NOW() - started_at))::int * 1000, run_metadata = COALESCE(run_metadata, '{}'::jsonb) || ?::jsonb WHERE id = ?",
-            status, summary.passed, summary.failed, summary.errors, summary.skipped,
-            json(Map.of("executionSource", env.value("ST_AUTOMATION_SOURCE", "git"), "workspacePath", workspace.toString(), "finalStatus", status, "exitCode", exit,
-                "completedAt", Instant.now().toString(), "resultSummary", Map.of("passed", summary.passed, "failed", summary.failed, "errors", summary.errors, "skipped", summary.skipped))), runId);
-        db.update("UPDATE execution_results SET status = ?::result_status, completed_at = NOW(), log_output = ? WHERE run_id = ?", status, out.toString(), runId);
-        logExecution(runId, exit == 0 ? "INFO" : "ERROR", "Execution completed with status: " + status + ".");
-        try {
-          int artifactCount = collectExecutionArtifacts(runId, workspace, scripts);
-          if (artifactCount == 0) {
-            createExecutionOutputArtifacts(runId, runName, status, summary, out.toString());
-            artifactCount = countHtmlPdfArtifacts(runId);
-          } else {
-            publishRunArtifactsToGit(runId);
-          }
-          db.update("UPDATE execution_runs SET run_metadata = COALESCE(run_metadata, '{}'::jsonb) || ?::jsonb WHERE id = ?",
-              json(Map.of("artifactCount", artifactCount)), runId);
-        } catch (Exception artifactError) {
-          logExecution(runId, "WARN", "Execution artifacts could not be finalized: " + artifactError.getMessage());
-        }
-        sendExecutionCompletionMail(runId, runName, status, summary, null);
-      } catch (Exception e) {
-        activeProcesses.remove(runId);
-        try {
-          if (isRunInStatus(runId, "paused", "stopped")) {
-            logExecution(runId, "INFO", "Execution worker exited after an operator control action: " + e.getMessage());
-            return;
-          }
-          db.update("UPDATE execution_runs SET status = 'error'::run_status, completed_at = NOW(), error_count = total_scripts WHERE id = ?", runId);
-          db.update("UPDATE execution_results SET status = 'error'::result_status, completed_at = NOW(), error_message = ? WHERE run_id = ?", e.getMessage(), runId);
-          logExecution(runId, "ERROR", "Execution failed: " + e.getMessage());
-          sendExecutionCompletionMail(runId, runName, "error", new ResultSummary(0, scripts.size(), 0, 0), e.getMessage());
-        } catch (Exception ignored) {}
+  protected int startPlaywrightRun(String name, List<Map<String,Object>> scripts, Map<String,Object> request, int userId) throws IOException,SQLException {
+    synchronized(playwrightControls) {
+      if(!playwrightControls.isEmpty()) throw new ApiException(409,"Another Playwright execution is active.");
+      Path root=automationWorkspace().toRealPath();
+      if(!Files.isRegularFile(root.resolve("dist/src/runtime/yaml-test-runner.js")))
+        throw new ApiException(409,"Build the Playwright automation checkout with npm run build first.");
+      for(var script:scripts) PlaywrightRun.file(root,script);
+      String mode=str(request.getOrDefault("mode","postExecution")),target=str(request.get("target"));
+      if(!Set.of("postExecution","preExecution").contains(mode)) throw new ApiException(400,"Unknown execution mode.");
+      if(!target.isEmpty()) {
+        Path targets=root.resolve("yaml-tests/targets");
+        if(!target.matches("[A-Za-z0-9_-]+")) throw new ApiException(400,"Invalid Playwright target.");
+        Path spec=targets.resolve(target+".json");
+        if(!Files.isRegularFile(spec)||!spec.toRealPath().startsWith(root)||!"ready".equals(JSON.readTree(spec.toFile()).path("status").asText()))
+          throw new ApiException(400,"Choose a ready Playwright target.");
       }
-    }, executionExecutor);
+      Map<String,Object> options=Map.of("mode",mode,"target",target,"headless",!Boolean.FALSE.equals(request.get("headless")),
+          "continueOnFailure",Boolean.TRUE.equals(request.get("continueOnFailure")));
+      Map<String,Object> metadata=new LinkedHashMap<>(options);
+      metadata.put("engine","playwright"); metadata.put("workspacePath",root.toString());
+      metadata.put("executionSource","local"); metadata.put("gitRepoName",root.getFileName().toString());
+      metadata.put("pauseSupported",false); metadata.put("pauseRequested",false);
+      int suiteId = intValue(request.get("suiteId"), 0);
+      int id;
+      try(var c=db.connection()) {
+        c.setAutoCommit(false);
+        try(var insert=c.prepareStatement("INSERT INTO execution_runs(run_name,run_type,status,total_scripts,environment,run_metadata,triggered_by,suite_id,started_at) VALUES(?,?::run_type,'running',?,?,?::jsonb,?,?,NOW()) RETURNING id");
+            var result=c.prepareStatement("INSERT INTO execution_results(run_id,script_id,status) VALUES(?,?,'queued')");
+            var count=c.prepareStatement("UPDATE users SET run_count=COALESCE(run_count,0)+1 WHERE id=?")) {
+          insert.setString(1,name); insert.setString(2,suiteId>0?"suite":scripts.size()==1?"single":"custom"); insert.setInt(3,scripts.size());
+          insert.setString(4,str(request.getOrDefault("environment","local"))); insert.setString(5,json(metadata)); insert.setInt(6,userId);
+          insert.setObject(7,suiteId>0?suiteId:null);
+          try(var r=insert.executeQuery()){r.next();id=r.getInt(1);}
+          for(var script:scripts){result.setInt(1,id);result.setInt(2,intValue(script.get("id"),0));result.addBatch();}
+          result.executeBatch(); count.setInt(1,userId); count.executeUpdate(); c.commit();
+        } catch(Exception e){c.rollback(); throw e;}
+      }
+      PlaywrightRun run=new PlaywrightRun(this,id,name,root,options,scripts);
+      playwrightControls.put(id,run); executionExecutor.execute(run::execute);
+      return id;
+    }
+  }
+
+  protected void validatePlaywrightEdit(Path path,String proposed) throws IOException {
+    synchronized(playwrightControls) {
+      for(var run:playwrightControls.values()) try {
+        run.validateEdit(path,proposed);
+      } catch(IllegalArgumentException|IllegalStateException e){throw new ApiException(409,e.getMessage());}
+    }
+  }
+
+  protected void recoverInterruptedPlaywrightRuns() throws SQLException {
+    try (var c=db.connection();var s=c.createStatement()) {
+      c.setAutoCommit(false);
+      try {
+        s.executeUpdate("""
+            update execution_results set status=case when status='queued' then 'skipped'::result_status else 'error'::result_status end,
+            completed_at=now(), error_message='Manager restarted during execution'
+            where status in ('queued','running','paused') and run_id in
+            (select id from execution_runs where run_metadata->>'engine'='playwright' and status in ('running','paused','queued'))
+            """);
+        s.executeUpdate("""
+            update execution_runs er set status='error',completed_at=now(),
+            duration_ms=(extract(epoch from (now()-started_at))*1000)::bigint,
+            passed_count=(select count(*) from execution_results where run_id=er.id and status='passed'),
+            failed_count=(select count(*) from execution_results where run_id=er.id and status='failed'),
+            error_count=(select count(*) from execution_results where run_id=er.id and status='error'),
+            skipped_count=(select count(*) from execution_results where run_id=er.id and status='skipped'),
+            run_metadata=run_metadata||'{"finalStatus":"error","interrupted":true,"pauseSupported":false,"pauseRequested":false}'::jsonb
+            where run_metadata->>'engine'='playwright' and status in ('running','paused','queued')
+            """);
+        c.commit();
+      } catch(SQLException e){c.rollback();throw e;}
+    }
   }
 
   protected void terminateProcessTree(Process process, long gracefulMillis) {
@@ -182,7 +152,7 @@ class ExecutionSupportFeature extends UserManagementFeature {
   }
 
   protected void logExecution(int runId, String severity, String detail) throws SQLException {
-    db.update("INSERT INTO execution_logs (run_id, log_level, message, detailed_description, source_component, timestamp) VALUES (?, ?::log_level, ?, ?, 'java-execution-runner', NOW())", runId, severity, trim(detail, 4000), detail);
+    db.update("INSERT INTO execution_logs (run_id, log_level, message, detailed_description, source_component, timestamp) VALUES (?, ?::log_level, ?, ?, 'playwright-runner', NOW())", runId, severity, trim(detail, 4000), detail);
   }
 
   protected boolean isRunInStatus(int runId, String... statuses) {
@@ -897,6 +867,7 @@ class ExecutionSupportFeature extends UserManagementFeature {
       for (Map.Entry<?, ?> entry : map.entrySet()) metadata.put(str(entry.getKey()), entry.getValue());
     }
     int runId = intValue(run.get("id"), 0);
+    if ("playwright".equals(metadata.get("engine"))) return metadata;
     putDefault(metadata, "executionSource", env.value("ST_AUTOMATION_SOURCE", "git"));
     putDefault(metadata, "gitRepoUrl", gitRepositoryUrl());
     putDefault(metadata, "gitRepoName", gitRepositoryName());

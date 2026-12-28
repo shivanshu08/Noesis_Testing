@@ -13,19 +13,16 @@ import { TooltipModule } from 'primeng/tooltip';
 import { MessageService } from 'primeng/api';
 import { SelectModule } from 'primeng/select';
 import { ChipModule } from 'primeng/chip';
-import { ToggleSwitchModule } from 'primeng/toggleswitch';
-import { InputNumberModule } from 'primeng/inputnumber';
 import { IconFieldModule } from 'primeng/iconfield';
 import { InputIconModule } from 'primeng/inputicon';
 import { SuiteService } from '../../services/suite.service';
 import { ScriptService } from '../../services/script.service';
 import { ExecutionService } from '../../services/execution.service';
 import { TestSuite, Script, SuiteAuditLog } from '../../models/interfaces';
-import { Router } from '@angular/router';
+import { Router, RouterLink } from '@angular/router';
 import { AuthService } from '../../services/auth.service';
 import { ThemeService } from '../../services/theme.service';
 import { Subscription } from 'rxjs';
-import { AlertOverlayComponent } from '../../components/alert-overlay/alert-overlay';
 import { AlertOverlayService } from '../../services/alert-overlay.service';
 
 @Component({
@@ -35,10 +32,8 @@ import { AlertOverlayService } from '../../services/alert-overlay.service';
     CommonModule, FormsModule, CardModule, ButtonModule, TableModule,
     DialogModule, InputTextModule, TextareaModule, MultiSelectModule,
     TagModule, TooltipModule, SelectModule,
-    ChipModule, ToggleSwitchModule, InputNumberModule, IconFieldModule, InputIconModule,
-    AlertOverlayComponent
+    ChipModule, IconFieldModule, InputIconModule, RouterLink
   ],
-  providers: [MessageService],
   templateUrl: './suites.html',
   styleUrl: './suites.scss',
 })
@@ -52,17 +47,16 @@ export class Suites implements OnInit, OnDestroy {
 
   // Search & filter
   searchTerm = '';
-  filterMode: string | null = null;
+  readinessFilter: string | null = null;
   sortField: string = 'name';
   auditSuiteFilterId: number | null = null;
   auditActionFilter: string | null = null;
   auditDaysFilter = 60;
   auditSearchTerm = '';
 
-  filterModeOptions = [
-    { label: 'All', value: null },
-    { label: 'Parallel', value: 'parallel' },
-    { label: 'Sequential', value: 'sequential' },
+  readinessOptions = [
+    { label: 'Ready', value: 'ready' },
+    { label: 'Needs review', value: 'review' },
   ];
 
   sortOptions = [
@@ -102,10 +96,8 @@ export class Suites implements OnInit, OnDestroy {
     }
 
     // Mode filter
-    if (this.filterMode === 'parallel') {
-      result = result.filter(s => s.isParallel);
-    } else if (this.filterMode === 'sequential') {
-      result = result.filter(s => !s.isParallel);
+    if (this.readinessFilter) {
+      result = result.filter(suite => this.isReady(suite) === (this.readinessFilter === 'ready'));
     }
 
     // Sort
@@ -130,7 +122,8 @@ export class Suites implements OnInit, OnDestroy {
   // Stats
   totalSuites = computed(() => this.suites().length);
   totalScriptsInSuites = computed(() => this.suites().reduce((sum, s) => sum + (s.scriptCount || 0), 0));
-  parallelCount = computed(() => this.suites().filter(s => s.isParallel).length);
+  readyCount = computed(() => this.suites().filter(suite => this.isReady(suite)).length);
+  scriptNames = computed(() => new Map(this.allScripts().map(script => [script.id, script.name])));
   lastCreated = computed(() => {
     const sorted = [...this.suites()].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
     return sorted.length > 0 ? this.timeAgo(sorted[0].createdAt) : 'N/A';
@@ -185,8 +178,6 @@ export class Suites implements OnInit, OnDestroy {
     name: '',
     description: '',
     scriptIds: [] as number[],
-    isParallel: false,
-    threadCount: 1,
     tags: [] as string[],
   };
   newTag = '';
@@ -287,7 +278,7 @@ export class Suites implements OnInit, OnDestroy {
     if (!this.auth.canEdit()) return;
     this.editing = false;
     this.editId = null;
-    this.form = { name: '', description: '', scriptIds: [], isParallel: false, threadCount: 1, tags: [] };
+    this.form = { name: '', description: '', scriptIds: [], tags: [] };
     this.newTag = '';
     this.dialogVisible = true;
   }
@@ -303,8 +294,6 @@ export class Suites implements OnInit, OnDestroy {
           name: full.name,
           description: full.description || '',
           scriptIds: full.scripts?.map(s => s.id) || [],
-          isParallel: full.isParallel,
-          threadCount: full.threadCount || 1,
           tags: full.tags || [],
         };
         this.newTag = '';
@@ -322,8 +311,8 @@ export class Suites implements OnInit, OnDestroy {
       name: this.form.name,
       description: this.form.description,
       scriptIds: this.form.scriptIds,
-      isParallel: this.form.isParallel,
-      threadCount: this.form.threadCount,
+      isParallel: false,
+      threadCount: 1,
       tags: this.form.tags,
     };
 
@@ -411,22 +400,43 @@ export class Suites implements OnInit, OnDestroy {
 
   // Run suite
   runSuite(suite: TestSuite) {
-    if (!this.auth.canEdit()) return;
+    if (!this.auth.canRun() || !this.isReady(suite)) return;
+    this.suiteService.getSuite(suite.id).subscribe({
+      next: (full) => {
+        const scripts = full.scripts ?? [];
+        if (!scripts.length || scripts.some(script => !script.isActive || !/\.ya?ml$/i.test(script.filePath ?? ''))) {
+          this.messageService.add({severity: 'warn', summary: 'Suite needs review', detail: 'Remove or replace unavailable scenarios before running this suite.'});
+          this.loadSuites();
+          return;
+        }
+        void this.router.navigate(['/runner'], {queryParams: {select: scripts.map(script => script.id).join(','), suiteId: suite.id, confirm: 1, runName: full.name}});
+      },
+      error: error => this.messageService.add({severity: 'error', summary: 'Unable to load suite', detail: error.error?.error}),
+    });
+  }
 
-    const scriptIds = suite.scripts?.map(s => s.id) || [];
-    if (scriptIds.length === 0) {
-      // Need to load scripts first
-      this.suiteService.getSuite(suite.id).subscribe({
-        next: (full) => {
-          const ids = full.scripts?.map(s => s.id) || [];
-          if (ids.length === 0) return;
-          this.router.navigate(['/runner'], { queryParams: { select: ids.join(','), confirm: 1, runName: suite.name } });
-        },
-      });
-      return;
-    }
+  isReady(suite: TestSuite): boolean {
+    return (suite.scriptCount ?? 0) > 0 && (suite.unavailableScriptCount ?? 0) === 0;
+  }
 
-    this.router.navigate(['/runner'], { queryParams: { select: scriptIds.join(','), confirm: 1, runName: suite.name } });
+  changeScriptSelection(ids: number[]): void {
+    const selected = new Set(ids);
+    this.form.scriptIds = [
+      ...this.form.scriptIds.filter(id => selected.has(id)),
+      ...ids.filter(id => !this.form.scriptIds.includes(id)),
+    ];
+  }
+
+  moveScript(index: number, offset: -1 | 1): void {
+    const order = [...this.form.scriptIds];
+    const next = index + offset;
+    if (next < 0 || next >= order.length) return;
+    [order[index], order[next]] = [order[next], order[index]];
+    this.form.scriptIds = order;
+  }
+
+  removeScript(id: number): void {
+    this.form.scriptIds = this.form.scriptIds.filter(scriptId => scriptId !== id);
   }
 
   // Tags management
@@ -489,7 +499,7 @@ export class Suites implements OnInit, OnDestroy {
 
   clearFilters() {
     this.searchTerm = '';
-    this.filterMode = null;
+    this.readinessFilter = null;
     this.sortField = 'name';
     this.suites.update(s => [...s]);
   }

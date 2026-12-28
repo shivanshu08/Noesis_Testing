@@ -27,7 +27,6 @@ import { Script, ScriptCategory } from '../../models/interfaces';
 import { environment } from '../../../environments/environment';
 import { AuthService } from '../../services/auth.service';
 import { RouterModule, Router } from '@angular/router';
-import { AlertOverlayComponent } from '../../components/alert-overlay/alert-overlay';
 import { ThemeService } from '../../services/theme.service';
 
 type AvailabilityKind = 'ready' | 'maintenance' | 'blocked' | 'attention' | 'unassigned' | 'never-run';
@@ -52,11 +51,10 @@ interface ScriptAvailabilityView {
     CommonModule, FormsModule, TableModule, CardModule, ButtonModule,
     InputTextModule, SelectModule, TagModule, ToggleSwitchModule,
     TooltipModule, IconFieldModule, InputIconModule,
-    RouterModule, DialogModule, ProgressBarModule, AlertOverlayComponent,
+    RouterModule, DialogModule, ProgressBarModule,
     ProgressSpinnerModule, TabsModule, AvatarModule, BadgeModule, ChipModule,
     DividerModule
   ],
-  providers: [MessageService],
   templateUrl: './scripts.html',
   styleUrl: './scripts.scss',
 })
@@ -117,10 +115,6 @@ export class Scripts implements OnInit {
   importDialogVisible = signal(false);
   importProgress = signal(0);
   selectedFileName = signal('');
-  alertDialogVisible = signal(false);
-  alertDialogTitle = signal('Notice');
-  alertDialogMessage = signal('');
-  alertDialogSeverity = signal<'success' | 'info' | 'warn' | 'error'>('info');
   deleteDialogVisible = signal(false);
   deletingScripts = signal(false);
   pendingDeleteIds = signal<number[]>([]);
@@ -469,8 +463,8 @@ export class Scripts implements OnInit {
     const file = input.files?.[0];
     if (!file) return;
 
-    if (!file.name.toLowerCase().endsWith('.java')) {
-      this.showAlert('Invalid Format', 'Only .java script files are supported.', 'warn');
+    if (!(/\.ya?ml$/i.test(file.name))) {
+      this.showAlert('Invalid Format', 'Choose a .yaml or .yml scenario file.', 'warn');
       input.value = '';
       return;
     }
@@ -513,25 +507,18 @@ export class Scripts implements OnInit {
 
   copyToClipboard(text: string) {
     navigator.clipboard.writeText(text);
-    this.messageService.add({ severity: 'info', summary: 'Copied', detail: 'Class name copied to clipboard.', life: 2000 });
-  }
-
-  closeAlertDialog() {
-    this.alertDialogVisible.set(false);
+    this.messageService.add({ severity: 'info', summary: 'Copied', detail: 'Script identifier copied to clipboard.', life: 2000 });
   }
 
   private showAlert(title: string, message: string, severity: 'success' | 'info' | 'warn' | 'error' = 'info') {
-    this.alertDialogTitle.set(title);
-    this.alertDialogMessage.set(message);
-    this.alertDialogSeverity.set(severity);
-    this.alertDialogVisible.set(true);
+    this.messageService.add({ summary: title, detail: message, severity, life: 6500 });
   }
 
   private getSafeImportError(
     status: number | undefined,
     fileName: string
   ): { title: string; message: string; severity: 'warn' | 'error' } {
-    const scriptLabel = (fileName || '').replace(/\.java$/i, '');
+    const scriptLabel = (fileName || '').replace(/\.ya?ml$/i, '');
     switch (status) {
       case 0:
         return {
@@ -542,7 +529,7 @@ export class Scripts implements OnInit {
       case 400:
         return {
           title: 'Invalid File',
-          message: 'Only valid .java script files can be imported.',
+          message: 'Choose a valid .yaml or .yml scenario file.',
           severity: 'warn',
         };
       case 401:
@@ -674,11 +661,11 @@ export class Scripts implements OnInit {
   }
 
   getDisplayScriptName(script: Script): string {
-    const sourceName = (script.name || '').trim().replace(/\.java$/i, '');
+    const sourceName = (script.name || '').trim().replace(/\.ya?ml$/i, '');
     if (sourceName) {
       return sourceName;
     }
-    return ((script.className || '').split('.').pop() || 'Unnamed Script').replace(/\.java$/i, '');
+    return ((script.filePath || script.className || '').split('/').pop() || 'Unnamed Script').replace(/\.ya?ml$/i, '');
   }
 
   getCategoryName(categoryId: number): string {

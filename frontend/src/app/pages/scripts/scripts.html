@@ -10,10 +10,10 @@
       <div class="page-title-block">
         <span class="page-kicker">Script Catalog</span>
         <h1>Automation Scripts</h1>
-        <p class="subtitle">Curate, assign, and launch the Java test scripts available in this workspace.</p>
+        <p class="subtitle">Find, assign, and run Playwright YAML scenarios from the automation checkout.</p>
       </div>
       <div class="header-actions">
-        <input type="file" #fileInput accept=".java" style="display: none;" (change)="onFileImport($event)" />
+        <input type="file" #fileInput accept=".yaml,.yml" style="display: none;" (change)="onFileImport($event)" />
         <p-button *ngIf="auth.isAdmin()" label="Assignments" icon="pi pi-link" severity="secondary" [outlined]="true" styleClass="command-btn" (onClick)="openAssignmentManagement()" />
         <p-button *ngIf="auth.canEdit()" label="Import" icon="pi pi-upload" severity="secondary" [outlined]="true" styleClass="command-btn" (onClick)="fileInput.click()" />
         <p-button *ngIf="auth.isAdmin()" label="Sync Workspace" icon="pi pi-refresh" severity="primary" styleClass="command-primary-btn" (onClick)="syncScripts()" />
@@ -155,7 +155,7 @@
       (selectionChange)="selectedScripts.set($event)"
       responsiveLayout="scroll"
       styleClass="p-datatable-sm"
-      [globalFilterFields]="['name', 'className']"
+      [globalFilterFields]="['name', 'filePath']"
     >
       <ng-template #header>
         <tr>
@@ -210,7 +210,7 @@
                     </span>
                   }
                 </div>
-                <span class="script-class-name">{{ script.className }}</span>
+                <span class="script-class-name">{{ script.filePath || script.className }}</span>
               </div>
             </div>
           </td>
@@ -474,37 +474,6 @@
   </ng-template>
 </p-dialog>
 
-<p-dialog
-  [header]="alertDialogTitle()"
-  [visible]="alertDialogVisible()"
-  (visibleChange)="alertDialogVisible.set($event)"
-  [modal]="true"
-  [closable]="true"
-  position="top"
-  styleClass="safe-alert-dialog"
-  [style]="{ width: '420px' }"
->
-  <div class="alert-dialog-content" [ngClass]="alertDialogSeverity()">
-    <i
-      [class]="
-        alertDialogSeverity() === 'success'
-          ? 'pi pi-check-circle'
-          : alertDialogSeverity() === 'warn'
-          ? 'pi pi-exclamation-triangle'
-          : alertDialogSeverity() === 'error'
-          ? 'pi pi-times-circle'
-          : 'pi pi-info-circle'
-      "
-    ></i>
-    <p>{{ alertDialogMessage() }}</p>
-  </div>
-  <ng-template #footer>
-    <p-button label="OK" icon="pi pi-check" (onClick)="closeAlertDialog()" />
-  </ng-template>
-</p-dialog>
-
-<app-alert-overlay [showConfirm]="false" />
-
 <!-- Script Assignment Management Dialog -->
 <p-dialog
   [visible]="assignmentDialogVisible()"
@@ -703,7 +672,7 @@
                         </span>
                         <span>
                           <strong>{{ getDisplayScriptName(script) }}</strong>
-                          <small>{{ script.className }}</small>
+                          <small>{{ script.filePath || script.className }}</small>
                         </span>
                       </div>
                     </td>
@@ -796,7 +765,7 @@
                         </span>
                         <span>
                           <strong>{{ getDisplayScriptName(script) }}</strong>
-                          <small>{{ script.className }}</small>
+                          <small>{{ script.filePath || script.className }}</small>
                         </span>
                       </div>
                     </td>

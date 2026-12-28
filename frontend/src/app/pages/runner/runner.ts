@@ -15,6 +15,7 @@ import { TooltipModule } from 'primeng/tooltip';
 import { ProgressBarModule } from 'primeng/progressbar';
 import { DialogModule } from 'primeng/dialog';
 import { TextareaModule } from 'primeng/textarea';
+import { ToggleButtonModule } from 'primeng/togglebutton';
 import { ToggleSwitchModule } from 'primeng/toggleswitch';
 import { DatePickerModule } from 'primeng/datepicker';
 import { ScriptService } from '../../services/script.service';
@@ -45,7 +46,7 @@ interface CronPreset {
     CommonModule, FormsModule, CardModule, ButtonModule, CheckboxModule,
     SelectModule, InputTextModule, TagModule, DividerModule, PanelModule,
     BadgeModule, TooltipModule, ProgressBarModule, DialogModule,
-    TextareaModule, ToggleSwitchModule, DatePickerModule
+    TextareaModule, ToggleButtonModule, ToggleSwitchModule, DatePickerModule
   ],
   templateUrl: './runner.html',
   styleUrl: './runner.scss',
@@ -73,6 +74,8 @@ export class Runner implements OnInit, OnDestroy {
   autoScroll = true;
   private scriptRegistrySubscription?: Subscription;
   private querySelectionApplied = false;
+  private requestedScriptIds: number[] = [];
+  private requestedSuiteId?: number;
 
   // Execution Progress
   executionProgress = signal(0);
@@ -105,6 +108,12 @@ export class Runner implements OnInit, OnDestroy {
   scheduleDescription = '';
   scheduleEnvironment = 'local';
   executionEnvironment = 'local';
+  executionMode: 'postExecution' | 'preExecution' = 'postExecution';
+  readonly modeOptions = [{ label: 'Post-execution', value: 'postExecution' }, { label: 'Pre-execution', value: 'preExecution' }];
+  targetOptions = signal([{ label: 'Runner default', value: '' }]);
+  headless = true;
+  target = '';
+  continueOnFailure = false;
   savingSchedule = false;
 
   // Timer
@@ -154,6 +163,10 @@ export class Runner implements OnInit, OnDestroy {
 
   ngOnInit() {
     this.loadRegistryData();
+    this.scriptService.getTargets().subscribe({
+      next: targets => this.targetOptions.set([{ label: 'Runner default', value: '' }, ...targets.map(t => ({ label: t, value: t }))]),
+      error: () => this.messageService.add({severity: 'warn', summary: 'Target list unavailable', detail: 'Only the runner default is currently available.'})
+    });
     this.scriptRegistrySubscription = this.scriptService.scriptRegistryUpdated$.subscribe(() => {
       this.loadRegistryData();
     });
@@ -209,7 +222,16 @@ export class Runner implements OnInit, OnDestroy {
   }
 
   get selectedScripts(): SelectableScript[] {
-    return this.scripts().filter(s => s.selected);
+    const selected = this.scripts().filter(script => script.selected);
+    if (!this.requestedScriptIds.length) return selected;
+    const order = new Map(this.requestedScriptIds.map((id, index) => [id, index]));
+    return selected.sort((a, b) => (order.get(a.id) ?? order.size) - (order.get(b.id) ?? order.size));
+  }
+
+  private suiteIdForSelection(ids: number[]): number | undefined {
+    return ids.length === this.requestedScriptIds.length && ids.every((id, i) => id === this.requestedScriptIds[i])
+      ? this.requestedSuiteId
+      : undefined;
   }
 
   get selectedCount(): number {
@@ -558,7 +580,10 @@ export class Runner implements OnInit, OnDestroy {
         : `Running script(s)...`,
     });
 
-    this.executionService.runScripts(selectedScriptIds, this.runName || undefined, this.executionEnvironment).subscribe({
+    this.executionService.runScripts(selectedScriptIds, this.runName || undefined, this.executionEnvironment, {
+      mode: this.executionMode, headless: this.headless, target: this.target, continueOnFailure: this.continueOnFailure,
+      suiteId: this.suiteIdForSelection(selectedScriptIds),
+    }).subscribe({
       next: (res) => {
         const backendResolvedIds = Array.isArray(res.resolvedScriptIds) ? res.resolvedScriptIds : [];
         const resolvedScriptIds = backendResolvedIds.length > 0
@@ -611,32 +636,20 @@ export class Runner implements OnInit, OnDestroy {
             this.logs.update(existing => [...existing, ...newLines]);
             this.executionService.liveLogs.set([]);
 
-            // Parse lines for progress tracking
-            for (const line of newLines) {
-              if (line.includes('PASSED') || line.includes('FAILED') || line.includes('BUILD SUCCESS') || line.includes('BUILD FAILURE')) {
-                this.completedScripts.update(c => {
-                  const total = this.totalExecutionScripts();
-                  const next = total > 0 ? Math.min(c + 1, total) : c + 1;
-                  this.executionProgress.set(total > 0 ? Math.min(Math.round((next / total) * 100), 100) : 0);
-                  return next;
-                });
-              }
-              // Detect running script name
-              const runMatch = line.match(/^▶\s+Running:\s+(.+)/);
-              if (runMatch) {
-                this.currentExecutingScript.set(runMatch[1].trim());
-              }
-            }
-
             if (this.autoScroll) {
               setTimeout(() => this.scrollToBottom(), 50);
             }
 
-            const terminalLogStatus = this.inferTerminalStatusFromLogs(newLines);
-            if (terminalLogStatus) {
-              this.completeCurrentExecution(terminalLogStatus, res.runId);
-              return;
-            }
+          }
+          const details = this.executionService.liveRun();
+          if (details?.id === res.runId) {
+            this.latestRunDetails.set(details);
+            this.runStatus.set(details.status);
+            const done = (details.results || []).filter(r => ['passed','failed','skipped','error'].includes(r.status)).length;
+            this.completedScripts.set(done);
+            this.executionProgress.set(Math.round(100 * done / Math.max(1, details.totalScripts)));
+            const activeId = details.runMetadata?.activeScriptId;
+            this.currentExecutingScript.set(activeId ? this.getScriptNameById(activeId) : '');
           }
           const status = this.executionService.activeRunStatus();
           if (status && !this.isActiveExecutionStatus(status)) {
@@ -645,12 +658,12 @@ export class Runner implements OnInit, OnDestroy {
         }, 500);
       },
       error: (err) => {
-        this.logs.update(l => [...l, `✗ Error: ${err.error?.message || 'Failed to start execution'}`]);
+        this.logs.update(l => [...l, `✗ Error: ${err.error?.error || err.error?.message || 'Failed to start execution'}`]);
         this.running.set(false);
         this.runStatus.set('error');
         this.stopTimer();
         this.executionProgress.set(0);
-        this.messageService.add({ severity: 'error', summary: 'Execution Failed', detail: err.error?.message || 'Failed to start execution' });
+        this.messageService.add({ severity: 'error', summary: 'Execution Failed', detail: err.error?.error || err.error?.message || 'Failed to start execution' });
       },
     });
   }
@@ -953,14 +966,20 @@ export class Runner implements OnInit, OnDestroy {
 
     this.savingSchedule = true;
     const scriptIds = this.selectedScripts.map(s => s.id);
+    const suiteId = this.suiteIdForSelection(scriptIds);
 
     this.executionService.createSchedule({
       name: this.scheduleName.trim(),
-      scriptIds,
+      scriptIds: suiteId ? undefined : scriptIds,
+      suiteId,
       cronExpression: cronExpr,
       environment: this.scheduleEnvironment,
       description: this.scheduleDescription.trim() || undefined,
       isOneTime,
+      mode: this.executionMode,
+      target: this.target,
+      headless: this.headless,
+      continueOnFailure: this.continueOnFailure,
     }).subscribe({
       next: (created) => {
         this.savingSchedule = false;
@@ -1051,15 +1070,6 @@ export class Runner implements OnInit, OnDestroy {
     this.executionService.getRunDetails(runId).subscribe({
       next: (details) => this.latestRunDetails.set(details),
     });
-  }
-
-  private inferTerminalStatusFromLogs(lines: string[]): string | null {
-    for (const line of lines) {
-      const normalized = line.toLowerCase();
-      if (normalized.includes('build success')) return 'passed';
-      if (normalized.includes('build failure')) return 'failed';
-    }
-    return null;
   }
 
   private isActiveExecutionStatus(status: string): boolean {
@@ -1321,10 +1331,8 @@ export class Runner implements OnInit, OnDestroy {
 
     this.executionService.pauseRun(runId).subscribe({
       next: () => {
-        this.logs.update(l => [...l, '', '⏸ Execution paused by user']);
-        this.runStatus.set('paused');
-        this.stopTimer();
-        this.messageService.add({ severity: 'info', summary: 'Execution Paused', detail: 'Surefire has been stopped. Edit, rebuild, then resume from this workspace.' });
+        this.logs.update(l => [...l, '', 'Pause requested. Waiting for the next scenario step.']);
+        this.messageService.add({ severity: 'info', summary: 'Pause requested', detail: 'The current top-level step will finish before the scenario pauses.' });
       },
       error: () => {
         this.logs.update(l => [...l, '✗ Failed to pause execution']);
@@ -1343,46 +1351,45 @@ export class Runner implements OnInit, OnDestroy {
         this.logs.update(l => [...l, '', '▶ Execution resumed by user']);
         this.runStatus.set('running');
         this.running.set(true);
-        this.startTimer();
-        this.messageService.add({ severity: 'success', summary: 'Execution Resumed', detail: 'A fresh Maven/TestNG process is starting with the current workspace files.' });
+        this.messageService.add({ severity: 'success', summary: 'Execution Resumed', detail: 'The Playwright session is continuing from its checkpoint.' });
       },
-      error: () => {
+      error: err => {
         this.logs.update(l => [...l, '✗ Failed to resume execution']);
-        this.messageService.add({ severity: 'error', summary: 'Failed to Resume', detail: 'Could not resume the test run' });
+        this.messageService.add({ severity: 'error', summary: 'Failed to Resume', detail: err.error?.error || 'Could not resume the test run' });
       },
     });
   }
 
-  rebuildExecution() {
-    if (!this.auth.canEdit()) return;
-    const runId = this.currentRunId();
-    if (!runId) return;
-
-    this.executionService.rebuildRun(runId).subscribe({
-      next: () => {
-        this.logs.update(l => [...l, '', '🔧 Workspace test rebuild started']);
-        this.messageService.add({ severity: 'info', summary: 'Rebuild Started', detail: 'Test sources are being recompiled in the paused run workspace.' });
-      },
-      error: () => {
-        this.logs.update(l => [...l, '✗ Failed to rebuild workspace']);
-        this.messageService.add({ severity: 'error', summary: 'Failed to Rebuild', detail: 'Could not rebuild the workspace' });
-      },
-    });
+  editPausedScenario(): void {
+    const scriptId = this.latestRunDetails()?.runMetadata?.activeScriptId;
+    if (scriptId && this.runStatus() === 'paused') {
+      this.router.navigate(['/scripts',scriptId,'configuration'], { queryParams: { pausedRun: this.currentRunId() } });
+    }
   }
 
   private applyQuerySelection(): void {
     if (this.querySelectionApplied) return;
     const params = this.route.snapshot.queryParamMap;
     const rawSelect = params.get('select') || '';
-    const selectedIds = rawSelect
+    const selectedIds = [...new Set(rawSelect
       .split(',')
       .map((value) => Number(value.trim()))
-      .filter((id) => Number.isInteger(id) && id > 0);
+      .filter((id) => Number.isInteger(id) && id > 0))];
     if (selectedIds.length === 0) return;
 
+    this.querySelectionApplied = true;
+    const suiteId = Number(params.get('suiteId'));
+    if (Number.isInteger(suiteId) && suiteId > 0) {
+      const available = new Set(this.scripts().map(script => script.id));
+      if (selectedIds.some(id => !available.has(id))) {
+        this.messageService.add({severity: 'warn', summary: 'Suite needs review', detail: 'One or more saved scenarios are unavailable. Review the suite before running it.'});
+        return;
+      }
+      this.requestedSuiteId = suiteId;
+    }
+    this.requestedScriptIds = selectedIds;
     const selectedSet = new Set(selectedIds);
     this.scripts.update((list) => list.map((script) => ({ ...script, selected: selectedSet.has(script.id) })));
-    this.querySelectionApplied = true;
 
     const requestedName = params.get('runName');
     if (requestedName && requestedName.trim()) {

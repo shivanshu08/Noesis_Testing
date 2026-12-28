@@ -24,7 +24,35 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 class ScriptManagementFeature extends ExecutionSupportFeature {
+  private volatile boolean catalogReady;
+
+  protected synchronized Map<String,Object> synchronizePlaywrightCatalog() throws IOException, SQLException {
+    Map<String,Object> result=PlaywrightCatalog.synchronize(db,automationWorkspace());
+    catalogReady=true;
+    return result;
+  }
+
+  protected void ensurePlaywrightCatalog() throws IOException, SQLException {
+    if (catalogReady) return;
+    synchronized(this) { if (!catalogReady) synchronizePlaywrightCatalog(); }
+  }
+
+  protected void targets(HttpExchange ex) throws IOException {
+    Path directory=automationWorkspace().resolve("yaml-tests/targets");
+    List<String> names=new ArrayList<>();
+    if(Files.isDirectory(directory)) try(var paths=Files.list(directory)) {
+      for(Path file:paths.sorted().toList()) {
+        String name=file.getFileName().toString();
+        if(!name.matches("[A-Za-z0-9_-]+\\.json") || !Files.isRegularFile(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+        try { if("ready".equals(JSON.readTree(file.toFile()).path("status").asText())) names.add(name.substring(0,name.length()-5)); }
+        catch(IOException ignored) { /* An incomplete target cannot be selected. */ }
+      }
+    }
+    send(ex,200,names);
+  }
+
   protected void scripts(HttpExchange ex, Auth auth, Map<String, String> q) throws IOException, SQLException {
+    ensurePlaywrightCatalog();
     ensureDependencies();
     List<Object> params = new ArrayList<>();
     StringBuilder sql = new StringBuilder("""
@@ -47,7 +75,7 @@ class ScriptManagementFeature extends ExecutionSupportFeature {
           FROM script_dependencies GROUP BY script_id
         ) dep ON dep.script_id = s.id
         LEFT JOIN (SELECT dependency_script_id, COUNT(*)::int dependent_count FROM script_dependencies GROUP BY dependency_script_id) dep2 ON dep2.dependency_script_id = s.id
-        WHERE 1=1
+        WHERE s.file_path LIKE 'yaml-tests/%' AND LOWER(s.file_path) ~ '[.]ya?ml$'
         """);
     if (q.containsKey("active")) {
       sql.append(" AND s.is_active = ?");
@@ -74,17 +102,19 @@ class ScriptManagementFeature extends ExecutionSupportFeature {
   }
 
   protected void categories(HttpExchange ex, Auth auth) throws IOException, SQLException {
+    ensurePlaywrightCatalog();
     boolean tester = "tester".equals(auth.role);
     send(ex, 200, db.rows("""
         SELECT sc.*, COALESCE(COUNT(s.id), 0)::int AS script_count
         FROM script_categories sc
         LEFT JOIN scripts s ON s.category_id = sc.id AND s.is_active = TRUE
           """ + (tester ? "AND s.id IN (SELECT script_id FROM script_assignments WHERE user_id = ?) " : "") + """
-        GROUP BY sc.id ORDER BY sc.sort_order, sc.name
+        GROUP BY sc.id HAVING COUNT(s.id) > 0 ORDER BY sc.sort_order, sc.name
         """, tester ? new Object[]{auth.userId} : new Object[]{}));
   }
 
-  protected void script(HttpExchange ex, int id) throws IOException, SQLException {
+  protected void script(HttpExchange ex, Auth auth, int id) throws IOException, SQLException {
+    requireScriptAccess(auth,id);
     Map<String, Object> row = db.one("""
         SELECT s.*, sc.name AS category_name, sc.icon AS category_icon, sc.color AS category_color
         FROM scripts s JOIN script_categories sc ON s.category_id = sc.id WHERE s.id = ?
@@ -99,6 +129,7 @@ class ScriptManagementFeature extends ExecutionSupportFeature {
   }
 
   protected void updateScript(HttpExchange ex, Auth auth, int id) throws IOException, SQLException {
+    requireScriptAccess(auth,id);
     edit(auth);
     Map<String, Object> b = body(ex);
     db.update("""
@@ -160,6 +191,7 @@ class ScriptManagementFeature extends ExecutionSupportFeature {
   }
 
   protected void deleteScript(HttpExchange ex, Auth auth, int id) throws IOException, SQLException {
+    requireScriptAccess(auth,id);
     edit(auth);
     db.update("UPDATE scripts SET is_active = FALSE WHERE id = ?", id);
     send(ex, 200, message("Script deleted."));
@@ -168,81 +200,41 @@ class ScriptManagementFeature extends ExecutionSupportFeature {
   protected void deleteScripts(HttpExchange ex, Auth auth) throws IOException, SQLException {
     edit(auth);
     List<Integer> ids = intList(body(ex).get("ids"));
+    if ("tester".equals(auth.role) && !hasAssignedScripts(auth.userId,ids)) throw new ApiException(403,"Unassigned scripts cannot be deleted.");
     if (!ids.isEmpty()) db.update("UPDATE scripts SET is_active = FALSE WHERE id IN (" + placeholders(ids.size()) + ")", ids.toArray());
     send(ex, 200, Map.of("success", true, "deleted", ids.size()));
   }
 
   protected void syncScripts(HttpExchange ex, Auth auth) throws IOException, SQLException {
     admin(auth);
-    Path root;
-    try {
-      root = resolveSyncWorkspace();
-    } catch (Exception e) {
-      throw new ApiException(500, "Failed to prepare automation workspace: " + e.getMessage());
-    }
-    if (!Files.isDirectory(root)) throw new ApiException(404, "Automation workspace not found: " + root);
-
-    Object categoryId = db.one("SELECT id FROM script_categories ORDER BY sort_order, id LIMIT 1").get("id");
-    List<String> added = new ArrayList<>();
-    List<String> updated = new ArrayList<>();
-    List<String> removed = new ArrayList<>();
-    List<String> skipped = new ArrayList<>();
-    LinkedHashSet<String> seenPaths = new LinkedHashSet<>();
-
-    for (Path file : javaFiles(root)) {
-      String fileName = file.getFileName().toString();
-      try {
-        String source = Files.readString(file);
-        if (isConfigJava(fileName, source)) continue;
-        String className = className(source, fileName);
-        String relPath = root.relativize(file).toString().replace('\\', '/');
-        String name = fileName.replaceFirst("(?i)\\.java$", "");
-        seenPaths.add(relPath.toLowerCase(Locale.ROOT));
-        Map<String, Object> existing = db.one("SELECT id FROM scripts WHERE LOWER(file_path) = LOWER(?) OR LOWER(class_name) = LOWER(?) ORDER BY is_active DESC, id LIMIT 1", relPath, className);
-        if (existing == null) {
-          db.update("INSERT INTO scripts (name, class_name, category_id, file_path, is_active) VALUES (?, ?, ?, ?, TRUE)", name, className, categoryId, relPath);
-          added.add(name);
-        } else {
-          db.update("UPDATE scripts SET name = ?, class_name = ?, category_id = COALESCE(category_id, ?), file_path = ?, is_active = TRUE, updated_at = NOW() WHERE id = ?",
-              name, className, categoryId, relPath, existing.get("id"));
-          updated.add(name);
-        }
-      } catch (Exception e) {
-        skipped.add(fileName + ": " + e.getMessage());
-      }
-    }
-
-    for (Map<String, Object> script : db.rows("SELECT id, name, file_path FROM scripts WHERE is_active = TRUE")) {
-      String fp = str(script.get("filePath")).toLowerCase(Locale.ROOT).replace('\\', '/');
-      if (!fp.isBlank() && !seenPaths.contains(fp)) {
-        db.update("UPDATE scripts SET is_active = FALSE, updated_at = NOW() WHERE id = ?", script.get("id"));
-        removed.add(str(script.get("name")));
-      }
-    }
-    send(ex, 200, Map.of("message", "Sync completed successfully",
-        "stats", Map.of("added", added.size(), "updated", updated.size(), "removed", removed.size(), "skipped", skipped.size()),
-        "details", Map.of("added", added, "updated", updated, "removed", removed, "skipped", skipped)));
+    send(ex,200,synchronizePlaywrightCatalog());
   }
 
-  protected void importScript(HttpExchange ex, Auth auth) throws IOException, SQLException {
+  protected synchronized void importScript(HttpExchange ex, Auth auth) throws IOException, SQLException {
     edit(auth);
-    MultipartFile file = multipartFile(ex);
-    if (file == null || !file.fileName.toLowerCase(Locale.ROOT).endsWith(".java")) throw new ApiException(400, "Only .java files are supported.");
-    Path base = Path.of(env.value("ST_AUTOMATION_IMPORT_PATH", "automation-scripts"));
-    Files.createDirectories(base);
-    String source = new String(file.bytes, StandardCharsets.UTF_8);
-    String className = className(source, file.fileName);
-    String relPath = file.fileName;
-    if (db.one("SELECT id FROM scripts WHERE is_active = TRUE AND (LOWER(file_path)=LOWER(?) OR LOWER(class_name)=LOWER(?))", relPath, className) != null) {
-      throw new ApiException(409, "Duplicate script import is not allowed. The script is already registered.");
-    }
-    Files.write(base.resolve(file.fileName), file.bytes);
-    Object categoryId = db.one("SELECT id FROM script_categories ORDER BY sort_order LIMIT 1").get("id");
-    String name = file.fileName.replaceFirst("(?i)\\.java$", "");
-    Map<String, Object> created = db.one("INSERT INTO scripts (name, class_name, category_id, file_path, is_active) VALUES (?, ?, ?, ?, TRUE) RETURNING id", name, className, categoryId, relPath);
-    send(ex, 201, Map.of("message", "Script imported successfully", "action", "created", "script", Map.of("id", created.get("id"), "name", name, "className", className, "filePath", relPath, "categoryId", categoryId)));
+    MultipartFile upload=multipartFile(ex);
+    if(upload==null || !upload.fileName.matches("(?i)[a-z0-9][a-z0-9 _.-]{0,155}\\.ya?ml"))
+      throw new ApiException(400,"Choose a .yaml or .yml scenario.");
+    String source=new String(upload.bytes,StandardCharsets.UTF_8);
+    PlaywrightCatalog.document(source);
+    ensurePlaywrightCatalog();
+    String relative="yaml-tests/noesis-st-scripts/imported/"+upload.fileName;
+    Path root=automationWorkspace();
+    Path path=root.resolve(relative);
+    Path area=root.resolve("yaml-tests/noesis-st-scripts");
+    if(!Files.isDirectory(area)||!area.toRealPath().startsWith(root.toRealPath().resolve("yaml-tests"))) throw new ApiException(400,"The ST scenario directory is unavailable.");
+    Files.createDirectories(path.getParent());
+    if(!path.getParent().toRealPath().equals(area.toRealPath().resolve("imported"))) throw new ApiException(400,"Unexpected import directory.");
+    try { Files.writeString(path,source,java.nio.file.StandardOpenOption.CREATE_NEW); }
+    catch(java.nio.file.FileAlreadyExistsException e){throw new ApiException(409,"This scenario already exists in the checkout.");}
+    try {
+      synchronizePlaywrightCatalog();
+    } catch (IOException | SQLException e) {Files.deleteIfExists(path); throw e;}
+    Map<String,Object> row=db.one("SELECT id,name,class_name,file_path,category_id FROM scripts WHERE class_name=?",relative);
+    db.update("UPDATE scripts SET is_active=TRUE, created_by=? WHERE id=?",auth.userId,row.get("id"));
+    if("tester".equals(auth.role)) db.update("INSERT INTO script_assignments(user_id,script_id,assigned_by) VALUES(?,?,?) ON CONFLICT DO NOTHING",auth.userId,row.get("id"),auth.userId);
+    send(ex,201,Map.of("message","Playwright scenario imported.","action","created","script",row));
   }
-
   protected void scriptConfiguration(HttpExchange ex, Auth auth, int id) throws IOException, SQLException {
     requireScriptAccess(auth, id);
     Map<String, Object> row = db.one("""
@@ -257,32 +249,33 @@ class ScriptManagementFeature extends ExecutionSupportFeature {
     boolean sourceAvailable = Files.exists(path) && Files.isRegularFile(path);
     List<String> lines = sourceAvailable ? Files.readAllLines(path) : List.of();
     String source = String.join("\n", lines);
-    Map<String, Object> java = new LinkedHashMap<>();
-    java.put("packageName", packageName(source));
-    java.put("imports", lines.stream().filter(l -> l.trim().startsWith("import ")).toList());
-    java.put("annotations", lines.stream().map(String::trim).filter(l -> l.startsWith("@")).toList());
-    List<String> testMethods = javaTestMethods(source);
-    java.put("methods", javaMethods(source));
-    java.put("testMethods", testMethods);
-    java.put("previewLines", lines.stream().limit(80).toList());
-    java.put("lineCount", lines.size());
-    java.put("fileSizeBytes", sourceAvailable ? Files.size(path) : 0);
-    java.put("lastModifiedAt", sourceAvailable ? Files.getLastModifiedTime(path).toInstant().toString() : null);
-    java.put("sourceAvailable", sourceAvailable);
-    java.put("sourceReadError", sourceAvailable ? null : "Script file is not available on disk for path \"" + str(row.get("filePath")) + "\".");
-    row.put("resolvedFilePath", path.toString());
-    row.put("createdBy", row.get("createdByName"));
-    String configuredMethod = str(row.get("methodName")).trim();
-    String logicalMethod = !testMethods.isEmpty() && !testMethods.contains(configuredMethod)
-        ? testMethods.get(0)
-        : firstNonBlank(configuredMethod, inferPrimaryMethod(source), "-");
-    row.put("methodName", logicalMethod);
-    Map<String, Object> execution = scriptExecutionSummary(id);
+    Map<String,Object> yaml = new LinkedHashMap<>();
+    List<String> steps=new ArrayList<>();
+    String sourceError=sourceAvailable?null:"Scenario is unavailable in the current checkout.";
+    if(sourceAvailable) {
+      try {
+        List<?> raw=(List<?>)PlaywrightCatalog.document(source).get("steps");
+        for(Object item:raw) {
+          String name=item instanceof Map<?,?> m ? str(m.get("name")) : "";
+          steps.add(name.isBlank()?"Step "+(steps.size()+1):name);
+        }
+      } catch(ApiException e) {sourceError=e.getMessage();}
+    }
+    yaml.put("stepNames",steps);
+    yaml.put("steps",steps);
+    yaml.put("previewLines",lines.stream().limit(80).toList());
+    yaml.put("lineCount",lines.size());
+    yaml.put("fileSizeBytes",sourceAvailable?Files.size(path):0);
+    yaml.put("lastModifiedAt",sourceAvailable?Files.getLastModifiedTime(path).toInstant().toString():null);
+    yaml.put("sourceAvailable",sourceAvailable);
+    yaml.put("sourceReadError",sourceError);
+    row.put("resolvedFilePath",path.toString());
+    row.put("createdBy",row.get("createdByName"));     Map<String, Object> execution = scriptExecutionSummary(id);
     Map<String, List<Map<String, Object>>> resources = scriptResources(row, path, source);
     List<Map<String, Object>> editableFiles = editableFiles(resources, path, sourceAvailable);
     send(ex, 200, Map.of(
         "script", row,
-        "java", java,
+        "yaml", yaml,
         "resources", resources,
         "editableFiles", editableFiles,
         "execution", execution,
@@ -468,204 +461,72 @@ class ScriptManagementFeature extends ExecutionSupportFeature {
         """, scriptId);
   }
 
-  protected Map<String, List<Map<String, Object>>> scriptResources(Map<String, Object> script, Path scriptPath, String source) {
-    List<Map<String, Object>> javaConfigs = new ArrayList<>();
-    List<Map<String, Object>> jsonFiles = new ArrayList<>();
-    List<Map<String, Object>> attachments = new ArrayList<>();
-    List<Map<String, Object>> dataFiles = new ArrayList<>();
-    Path workspace = automationWorkspace();
-
-    if (scriptPath != null) {
-      javaConfigs.add(resource("java_config", scriptPath.getFileName().toString(), scriptPath, Files.exists(scriptPath), "Script Java File"));
-    }
-
-    List<Map<String, Object>> scriptJavaConfigs = new ArrayList<>();
-    for (String imp : javaImports(source)) {
-      String simple = imp.substring(imp.lastIndexOf('.') + 1);
-      Path resolved = resolveImportPath(workspace, imp);
-      if (resolved == null) continue;
-      if (isBaseConfigImport(simple)) {
-        continue;
+  protected Map<String,List<Map<String,Object>>> scriptResources(Map<String,Object> script,Path path,String source) throws IOException {
+    List<Map<String,Object>> yamlFiles=new ArrayList<>(), jsonFiles=new ArrayList<>(), attachments=new ArrayList<>();
+    yamlFiles.add(resource("scenario",path.getFileName().toString(),path,Files.isRegularFile(path),"Scenario YAML"));
+    if(!source.isBlank()) {
+      Map<?,?> document;
+      try {document=PlaywrightCatalog.document(source);}
+      catch(ApiException e){document=Map.of();} // Keep malformed source available for correction.
+      if(document.get("dataFiles") instanceof List<?> data) {
+        for(Object item:data) if(item instanceof String ref && ref.toLowerCase(Locale.ROOT).endsWith(".json")) {
+          Path dataFile=resourcePath(path,ref);
+          if (dataFile!=null && !allowedDataFile(dataFile,path)) dataFile=null;
+          jsonFiles.add(resource("json",ref,dataFile,dataFile!=null,"Scenario data"));
+          if(dataFile!=null) {
+            try {collectReferences(JSON.readValue(Files.readString(dataFile),ANY),"",dataFile,yamlFiles,attachments,false);}
+            catch(com.fasterxml.jackson.core.JsonProcessingException ignored){ /* Invalid data can be repaired in the editor. */ }
+          }
+        }
       }
-      if (!isScriptJavaConfigImport(simple)) continue;
-      scriptJavaConfigs.add(resource("java_config", imp, resolved, Files.exists(resolved), "Script Java Config file"));
+      collectReferences(document,"",path,yamlFiles,attachments,true);
     }
-
-    collectReferencedResources(source, scriptPath, workspace, jsonFiles, attachments, "script json", false);
-    for (Map<String, Object> javaConfig : scriptJavaConfigs) {
-      Path configPath = javaConfig.get("resolvedPath") == null ? null : Path.of(str(javaConfig.get("resolvedPath")));
-      if (configPath == null || !Files.exists(configPath)) continue;
-      try {
-        collectReferencedResources(Files.readString(configPath), configPath, workspace, jsonFiles, attachments, "script json", true);
-      } catch (Exception ignored) {}
-    }
-    javaConfigs.addAll(scriptJavaConfigs);
-
-    Object configFile = script.get("configFile");
-    if (isJsonReference(str(configFile))) {
-      Path resolved = resolveResourceReference(scriptPath, workspace, str(configFile));
-      Map<String, Object> item = resource("json", str(configFile), resolved, resolved != null && Files.exists(resolved), "script json");
-      jsonFiles.add(item);
-    }
-    for (Map<String, Object> jsonFile : jsonFiles) {
-      Path jsonPath = jsonFile.get("resolvedPath") == null ? null : Path.of(str(jsonFile.get("resolvedPath")));
-      if (jsonPath == null || !Files.exists(jsonPath)) continue;
-      collectJsonAttachments(jsonPath, workspace, attachments);
-    }
-
-    return Map.of(
-        "javaConfigs", dedupeResources(javaConfigs),
-        "jsonFiles", dedupeResources(jsonFiles),
-        "attachments", dedupeResources(attachments),
-        "dataFiles", dedupeResources(dataFiles));
+    return Map.of("yamlFiles",dedupeResources(yamlFiles),"jsonFiles",dedupeResources(jsonFiles),"attachments",dedupeResources(attachments),"dataFiles",List.of());
   }
 
-  protected boolean isBaseConfigImport(String simpleName) {
-    return "baseconfig".equalsIgnoreCase(simpleName);
-  }
-
-  protected boolean isScriptJavaConfigImport(String simpleName) {
-    String lower = simpleName == null ? "" : simpleName.toLowerCase(Locale.ROOT);
-    return lower.contains("config")
-        && !"baseconfig".equals(lower)
-        && !"htmlpath".equals(lower)
-        && !lower.contains("common");
-  }
-
-  protected void collectReferencedResources(String source, Path contextPath, Path workspace, List<Map<String, Object>> jsonFiles, List<Map<String, Object>> attachments, String jsonLogicalName, boolean includeJson) {
-    Matcher strings = Pattern.compile("\"([^\"]+\\.[a-zA-Z0-9]{1,8})\"", Pattern.CASE_INSENSITIVE).matcher(source == null ? "" : source);
-    while (strings.find()) {
-      String ref = strings.group(1);
-      if (!looksLikeFileReference(ref)) continue;
-      Path resolved = resolveResourceReference(contextPath, workspace, ref);
-      String type = isJsonReference(ref) ? "json" : "attachment";
-      if (type.equals("json") && !includeJson) continue;
-      Map<String, Object> item = resource(type, ref, resolved, resolved != null && Files.exists(resolved), type.equals("json") ? jsonLogicalName : "Attachment");
-      if (type.equals("json")) jsonFiles.add(item); else attachments.add(item);
+  private Path resourcePath(Path context,String reference) throws IOException {
+    if(reference.isBlank() || reference.length()>1024 || reference.contains("${") || reference.contains("://")) return null;
+    Path raw;
+    try {raw=Path.of(reference.replace('\\','/'));} catch(java.nio.file.InvalidPathException e){return null;}
+    Path root=automationWorkspace().toRealPath(), base=root.resolve("yaml-tests");
+    for(Path candidate:List.of(context.getParent().resolve(raw).normalize(),root.resolve(raw).normalize())) {
+      if(!candidate.toAbsolutePath().startsWith(base) || !Files.isRegularFile(candidate,java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+      Path real=candidate.toRealPath();
+      if(real.startsWith(base)) return real;
     }
-  }
-
-  protected boolean isJsonReference(String value) {
-    return value != null && value.trim().toLowerCase(Locale.ROOT).endsWith(".json");
-  }
-
-  protected void collectJsonAttachments(Path jsonPath, Path workspace, List<Map<String, Object>> attachments) {
-    try {
-      Object root = JSON.readValue(Files.readString(jsonPath), ANY);
-      collectJsonAttachmentValues(root, "", jsonPath, workspace, attachments);
-    } catch (Exception ignored) {}
-  }
-
-  protected void collectJsonAttachmentValues(Object value, String key, Path jsonPath, Path workspace, List<Map<String, Object>> attachments) {
-    if (value instanceof Map<?, ?> map) {
-      for (Map.Entry<?, ?> entry : map.entrySet()) collectJsonAttachmentValues(entry.getValue(), str(entry.getKey()), jsonPath, workspace, attachments);
-      return;
-    }
-    if (value instanceof Iterable<?> iterable) {
-      for (Object item : iterable) collectJsonAttachmentValues(item, key, jsonPath, workspace, attachments);
-      return;
-    }
-    if (!(value instanceof String text)) return;
-    String ref = text.trim();
-    if (ref.isBlank() || isUrlOrEmail(ref) || ref.contains("${")) return;
-
-    if (shouldResolveAsFolder(key, ref)) {
-      Path folder = resolveDirectoryReference(jsonPath, workspace, ref);
-      if (folder != null && Files.isDirectory(folder)) {
-        addFolderAttachments(ref, folder, attachments);
-      } else {
-        attachments.add(resource("attachment", ref, folder, false, "JSON Attachment Folder"));
-      }
-      return;
-    }
-
-    if (!looksLikeFileReference(ref)) return;
-    Path resolved = resolveResourceReference(jsonPath, workspace, ref);
-    attachments.add(resource("attachment", ref, resolved, resolved != null && Files.isRegularFile(resolved), "JSON Attachment"));
-  }
-
-  protected boolean shouldResolveAsFolder(String key, String value) {
-    String lowerKey = key == null ? "" : key.toLowerCase(Locale.ROOT);
-    String lowerValue = value == null ? "" : value.toLowerCase(Locale.ROOT);
-    return lowerValue.endsWith("/") || lowerValue.endsWith("\\")
-        || lowerKey.contains("folder")
-        || lowerKey.contains("directory")
-        || lowerKey.contains("location")
-        || lowerKey.contains("path");
-  }
-
-  protected void addFolderAttachments(String reference, Path folder, List<Map<String, Object>> attachments) {
-    String prefix = reference.endsWith("/") || reference.endsWith("\\") ? reference : reference + "/";
-    try (var stream = Files.walk(folder, 5)) {
-      stream.filter(Files::isRegularFile)
-          .forEach(path -> attachments.add(resource("attachment", prefix + folder.relativize(path), path, true, "JSON Folder File")));
-    } catch (Exception ignored) {}
-  }
-
-  protected Path resolveDirectoryReference(Path contextPath, Path workspace, String reference) {
-    if (reference == null || reference.isBlank()) return null;
-    String cleaned = reference.replace("\\", File.separator).replace("/", File.separator);
-    Path raw = Path.of(cleaned);
-    List<Path> candidates = new ArrayList<>();
-    if (raw.isAbsolute()) candidates.add(raw);
-    if (contextPath != null && contextPath.getParent() != null) candidates.add(contextPath.getParent().resolve(raw));
-    candidates.add(workspace.resolve(raw));
-    candidates.add(workspace.resolve("src").resolve("test").resolve("resources").resolve(raw));
-    candidates.add(workspace.resolve("src").resolve("main").resolve("resources").resolve(raw));
-    String stripped = cleaned.replaceFirst("(?i)^src[\\\\/]main[\\\\/]resources[\\\\/]?", "")
-        .replaceFirst("(?i)^src[\\\\/]test[\\\\/]resources[\\\\/]?", "");
-    if (!stripped.equals(cleaned)) {
-      Path strippedPath = Path.of(stripped);
-      candidates.add(workspace.resolve("src").resolve("main").resolve("resources").resolve(strippedPath));
-      candidates.add(workspace.resolve("src").resolve("test").resolve("resources").resolve(strippedPath));
-    }
-    for (Path candidate : candidates) if (Files.isDirectory(candidate)) return candidate;
     return null;
   }
 
-  protected boolean looksLikeFileReference(String value) {
-    if (value == null) return false;
-    String trimmed = value.trim();
-    if (trimmed.isBlank() || isUrlOrEmail(trimmed)) return false;
-    String leaf = trimmed.replace('\\', '/');
-    leaf = leaf.substring(leaf.lastIndexOf('/') + 1);
-    Matcher fileName = Pattern.compile("^[^\\s]+\\.([A-Za-z0-9]{1,8})$").matcher(leaf);
-    return fileName.matches() && Pattern.compile("[A-Za-z]").matcher(fileName.group(1)).find();
+  private boolean allowedDataFile(Path file,Path scenario) throws IOException {
+    Path yaml=automationWorkspace().toRealPath().resolve("yaml-tests");
+    return file.startsWith(yaml.resolve("data")) || file.getParent().equals(scenario.getParent().toRealPath());
   }
 
-  protected boolean isUrlOrEmail(String value) {
-    String lower = value == null ? "" : value.toLowerCase(Locale.ROOT);
-    return lower.contains("://") || lower.startsWith("mailto:") || lower.matches("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$");
-  }
-
-  protected List<Map<String, Object>> editableFiles(Map<String, List<Map<String, Object>>> resources, Path scriptPath, boolean scriptExists) {
-    List<Map<String, Object>> files = new ArrayList<>();
-    List<Map<String, Object>> coreResources = new ArrayList<>();
-    coreResources.addAll(resources.getOrDefault("javaConfigs", List.of()));
-    coreResources.addAll(resources.getOrDefault("jsonFiles", List.of()));
-    coreResources.sort(Comparator.comparingInt(this::coreResourcePriority));
-    for (Map<String, Object> resource : coreResources) {
-      if (!Boolean.TRUE.equals(resource.get("existsOnDisk"))) continue;
-      String path = str(resource.get("resolvedPath"));
-      if (path.isBlank()) continue;
-      String fileType = path.toLowerCase(Locale.ROOT).endsWith(".json") ? "json" : "java";
-      files.add(editableFile(Path.of(path), fileType, str(resource.get("reference")), str(resource.get("type"))));
+  private void collectReferences(Object value,String key,Path context,List<Map<String,Object>> yaml,List<Map<String,Object>> attachments,boolean scenario) throws IOException {
+    if(value instanceof Map<?,?> map) {
+      for(var entry:map.entrySet()) collectReferences(entry.getValue(),str(entry.getKey()),context,yaml,attachments,scenario);
+    } else if(value instanceof List<?> items) {
+      for(Object item:items) collectReferences(item,key,context,yaml,attachments,scenario);
+    } else if(value instanceof String ref) {
+      if(scenario && key.equals("runScript") && ref.matches("(?i).*\\.ya?ml")) {
+        Path child=resourcePath(context,ref);
+        yaml.add(resource("reusable",ref,child,child!=null,"Referenced YAML"));
+      } else if(ref.toLowerCase(Locale.ROOT).contains("script-files/") || ref.toLowerCase(Locale.ROOT).contains("script-files\\")) {
+        Path file=resourcePath(context,ref);
+        if(file!=null && file.startsWith(automationWorkspace().toRealPath().resolve("yaml-tests/script-files")))
+          attachments.add(resource("attachment",ref,file,true,"Scenario attachment"));
+      }
     }
-    Map<String, Map<String, Object>> byPath = new LinkedHashMap<>();
-    for (Map<String, Object> file : files) byPath.put(str(file.get("path")).toLowerCase(Locale.ROOT), file);
-    return new ArrayList<>(byPath.values());
   }
 
-  protected int coreResourcePriority(Map<String, Object> resource) {
-    Object metadataValue = resource.get("metadata");
-    String logicalName = metadataValue instanceof Map<?, ?> metadata ? str(metadata.get("logicalName")).toLowerCase(Locale.ROOT) : "";
-    if ("script java file".equals(logicalName)) return 10;
-    if ("script java config file".equals(logicalName)) return 20;
-    if ("script json".equals(logicalName)) return 30;
-    if ("base config".equals(logicalName)) return 40;
-    return 100;
+  protected List<Map<String,Object>> editableFiles(Map<String,List<Map<String,Object>>> resources,Path scriptPath,boolean scriptExists) {
+    List<Map<String,Object>> files=new ArrayList<>();
+    if(scriptExists) files.add(editableFile(scriptPath,"yaml",scriptPath.getFileName().toString(),"scenario"));
+    for(var item:resources.get("jsonFiles")) {
+      if(Boolean.TRUE.equals(item.get("existsOnDisk"))) files.add(editableFile(Path.of(str(item.get("resolvedPath"))),"json",str(item.get("reference")),"data"));
+    }
+    return files;
   }
-
   protected Map<String, Object> editableFile(Path path, String fileType, String reference, String sourceType) {
     Map<String, Object> out = new LinkedHashMap<>();
     out.put("path", path.toString());
@@ -700,39 +561,66 @@ class ScriptManagementFeature extends ExecutionSupportFeature {
     return new ArrayList<>(byKey.values());
   }
 
-  protected void fileContent(HttpExchange ex, Map<String, String> q) throws IOException {
-    Path path = Path.of(q.getOrDefault("path", ""));
-    if (!Files.exists(path)) throw new ApiException(404, "File not found.");
-    send(ex, 200, Map.of("path", path.toString(), "fileName", path.getFileName().toString(), "fileType", path.toString().endsWith(".json") ? "json" : "java", "fileSizeBytes", Files.size(path), "lastModifiedAt", Files.getLastModifiedTime(path).toInstant().toString(), "content", Files.readString(path)));
-  }
-
-  protected void updateFile(HttpExchange ex, Auth auth, int scriptId) throws IOException, SQLException {
-    edit(auth);
-    requireScriptAccess(auth, scriptId);
-    Map<String, Object> b = body(ex);
-    Path path = Path.of(str(b.get("path")));
-    String before = Files.exists(path) ? Files.readString(path) : "";
-    String content = str(b.get("content"));
-    Files.writeString(path, content);
-    Map<String, Object> summary = changeSummary(before, content);
-    if (!before.equals(content)) {
-      db.one("""
-          INSERT INTO script_configuration_changes
-            (script_id, file_path, file_name, file_type, changed_by, changed_by_user_id, change_summary, previous_content, updated_content)
-          VALUES (?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?)
-          RETURNING id
-          """,
-          scriptId, path.toString(), path.getFileName().toString(),
-          path.toString().toLowerCase(Locale.ROOT).endsWith(".json") ? "json" : "java",
-          auth.username, auth.userId, json(summary), before, content);
+  private Path authorizedFile(Auth auth,int scriptId,String requested,boolean attachment) throws IOException,SQLException {
+    requireScriptAccess(auth,scriptId);
+    Map<String,Object> script=db.one("SELECT file_path FROM scripts WHERE id=?",scriptId);
+    if(script==null) throw new ApiException(404,"Scenario not found.");
+    Path source=resolveScriptPath(script.get("filePath"));
+    if(!Files.isRegularFile(source)) throw new ApiException(404,"Scenario file not found.");
+    Path request=Path.of(requested).toAbsolutePath().normalize();
+    if(!attachment && Files.isRegularFile(request) && Files.isSameFile(source,request)) return source.toRealPath();
+    Map<String,List<Map<String,Object>>> resources=scriptResources(script,source,Files.readString(source));
+    for(var item:resources.get(attachment?"attachments":"jsonFiles")){
+      if(Boolean.TRUE.equals(item.get("existsOnDisk")) && Files.exists(request)
+          && Files.isSameFile(request,Path.of(str(item.get("resolvedPath"))))) return request.toRealPath();
     }
-    send(ex, 200, Map.of(
-        "message", before.equals(content) ? "No changes detected." : "File updated successfully.",
-        "changed", !before.equals(content),
-        "changeSummary", summary,
-        "file", Map.of("path", path.toString(), "fileName", path.getFileName().toString(), "fileType", path.toString().endsWith(".json") ? "json" : "java")));
+    throw new ApiException(403,"This file does not belong to the selected scenario.");
   }
 
+  protected void fileContent(HttpExchange ex,Auth auth,int id,Map<String,String> q) throws IOException,SQLException {
+    Path path=authorizedFile(auth,id,q.getOrDefault("path",""),false);
+    send(ex,200,Map.of("path",path.toString(),"fileName",path.getFileName().toString(),"fileType",PlaywrightCatalog.yaml(path)?"yaml":"json",
+      "fileSizeBytes",Files.size(path),"lastModifiedAt",Files.getLastModifiedTime(path).toInstant().toString(),"content",Files.readString(path)));
+  }
+
+  protected void updateFile(HttpExchange ex,Auth auth,int scriptId) throws IOException,SQLException {
+    edit(auth);
+    Map<String,Object> b=body(ex);
+    synchronized(playwrightControls) {
+      Path path=authorizedFile(auth,scriptId,str(b.get("path")),false);
+      String before=Files.readString(path),content=str(b.get("content"));
+      if(b.get("lastModifiedAt")!=null && !Files.getLastModifiedTime(path).toInstant().equals(Instant.parse(str(b.get("lastModifiedAt")))))
+        throw new ApiException(409,"This file changed after it was opened. Reload it before saving.");
+      boolean yaml=PlaywrightCatalog.yaml(path);
+      if(yaml) PlaywrightCatalog.document(content);
+      else {
+        try { if(JSON.readTree(content)==null || !JSON.readTree(content).isObject()) throw new ApiException(400,"Scenario data must be a JSON object."); }
+        catch(com.fasterxml.jackson.core.JsonProcessingException e) {throw new ApiException(400,"Invalid JSON.");}
+      }
+      validatePlaywrightEdit(path,content);
+      var summary=changeSummary(before,content);
+      if(!before.equals(content)){
+        Path temp=Files.createTempFile(path.getParent(),".manager-", ".tmp");
+        try(var connection=db.connection()) {
+          connection.setAutoCommit(false);
+          try(var change=connection.prepareStatement("""
+              INSERT INTO script_configuration_changes
+                (script_id,file_path,file_name,file_type,changed_by,changed_by_user_id,change_summary,previous_content,updated_content)
+              VALUES (?,?,?,?,?,?,?::jsonb,?,?)
+              """)){
+            change.setInt(1,scriptId);change.setString(2,path.toString());change.setString(3,path.getFileName().toString());change.setString(4,yaml?"yaml":"json");
+            change.setString(5,auth.username);change.setInt(6,auth.userId);change.setString(7,json(summary));change.setString(8,before);change.setString(9,content);
+            change.executeUpdate();
+            Files.writeString(temp,content);
+            Files.move(temp,path,java.nio.file.StandardCopyOption.ATOMIC_MOVE,java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            connection.commit();
+          } catch(Exception e){connection.rollback();throw e;}
+        } finally {Files.deleteIfExists(temp);}
+      }
+      send(ex,200,Map.of("message",before.equals(content)?"No changes detected.":"File updated successfully.","changed",!before.equals(content),
+        "changeSummary",summary,"file",editableFile(path,yaml?"yaml":"json",path.getFileName().toString(),yaml?"scenario":"data")));
+    }
+  }
   protected void configurationChanges(HttpExchange ex, Auth auth, int scriptId, Map<String, String> q) throws IOException, SQLException {
     requireScriptAccess(auth, scriptId);
     int limit = Math.max(1, Math.min(100, intValue(q.get("limit"), 40)));
@@ -800,40 +688,12 @@ class ScriptManagementFeature extends ExecutionSupportFeature {
     return value.split("\\R", -1);
   }
 
-  protected void attachment(HttpExchange ex, Map<String, String> q) throws IOException {
-    Path path = Path.of(q.getOrDefault("path", ""));
-    if (!Files.exists(path)) throw new ApiException(404, "File not found.");
-    Headers h = ex.getResponseHeaders();
-    if (Files.isDirectory(path)) {
-      String zipName = path.getFileName() == null ? "attachment.zip" : path.getFileName() + ".zip";
-      h.add("Content-Disposition", "attachment; filename=\"" + zipName + "\"");
-      sendBytes(ex, 200, zipDirectory(path));
-      return;
-    }
-    h.add("Content-Disposition", ("download".equals(q.get("mode")) ? "attachment" : "inline") + "; filename=\"" + path.getFileName() + "\"");
-    sendBytes(ex, 200, Files.readAllBytes(path));
+  protected void attachment(HttpExchange ex,Auth auth,int scriptId,Map<String,String> q) throws IOException,SQLException {
+    Path file=authorizedFile(auth,scriptId,q.getOrDefault("path",""),true);
+    ex.getResponseHeaders().add("Content-Disposition","attachment; filename=\""+file.getFileName().toString().replace("\"","")+"\"");
+    ex.getResponseHeaders().add("X-Content-Type-Options","nosniff");
+    sendBytes(ex,200,Files.readAllBytes(file));
   }
-
-  protected byte[] zipDirectory(Path directory) throws IOException {
-    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-    try (ZipOutputStream zip = new ZipOutputStream(bytes); var paths = Files.walk(directory)) {
-      paths.filter(Files::isRegularFile).forEach(path -> {
-        try {
-          String entryName = directory.relativize(path).toString().replace('\\', '/');
-          zip.putNextEntry(new ZipEntry(entryName));
-          Files.copy(path, zip);
-          zip.closeEntry();
-        } catch (IOException e) {
-          throw new RuntimeException(e);
-        }
-      });
-    } catch (RuntimeException e) {
-      if (e.getCause() instanceof IOException io) throw io;
-      throw e;
-    }
-    return bytes.toByteArray();
-  }
-
   protected void assignments(HttpExchange ex, Auth auth) throws IOException, SQLException {
     admin(auth);
     List<Map<String, Object>> users = db.rows("""

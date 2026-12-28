@@ -1,10 +1,12 @@
-import { Component, inject, signal } from '@angular/core';
+import { Component, effect, inject, signal } from '@angular/core';
 import { RouterOutlet } from '@angular/router';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { SessionService } from './services/session.service';
 import { AlertOverlayComponent } from './components/alert-overlay/alert-overlay';
 import { AuthService } from './services/auth.service';
+import { MessageService } from 'primeng/api';
+import { LoadingService } from './services/loading.service';
 
 @Component({
   selector: 'app-root',
@@ -60,13 +62,6 @@ import { AuthService } from './services/auth.service';
               />
             </div>
 
-            @if (timeoutError()) {
-              <div class="session-timeout-error" role="alert">
-                <i class="pi pi-exclamation-triangle"></i>
-                <span>{{ timeoutError() }}</span>
-              </div>
-            }
-
             <div class="session-timeout-actions">
               <button type="button" class="session-timeout-cancel" (click)="cancelTimedOutSession()" [disabled]="timeoutLoading()">
                 Cancel
@@ -80,18 +75,42 @@ import { AuthService } from './services/auth.service';
         </section>
       </div>
     }
-    <app-alert-overlay [showToast]="false" />
-    <router-outlet />
+    <app-alert-overlay toastPosition="top-right" />
+    <div [attr.aria-busy]="showLoader()">
+      <router-outlet />
+    </div>
+    @if (showLoader()) {
+      <div class="noesis-loading-overlay">
+        <div class="noesis-loading-card" role="status">
+          <span class="noesis-loading-spinner" aria-hidden="true"></span>
+          <span>Loading…</span>
+        </div>
+      </div>
+    }
   `,
   styles: [],
 })
 export class App {
   readonly sessionService = inject(SessionService);
   private readonly auth = inject(AuthService);
+  private readonly messages = inject(MessageService);
+  private readonly loading = inject(LoadingService);
 
   timeoutPassword = '';
   readonly timeoutLoading = signal(false);
   readonly timeoutError = signal('');
+  readonly showLoader = signal(false);
+
+  constructor() {
+    effect(onCleanup => {
+      if (!this.loading.busy()) {
+        this.showLoader.set(false);
+        return;
+      }
+      const delay = setTimeout(() => this.showLoader.set(true), 160);
+      onCleanup(() => clearTimeout(delay));
+    });
+  }
 
   loginAfterTimeout(): void {
     const username = this.sessionService.timedOutUsername();
@@ -99,6 +118,7 @@ export class App {
 
     if (!username || !password) {
       this.timeoutError.set('Please enter your password to continue.');
+      this.messages.add({ severity: 'warn', summary: 'Password required', detail: this.timeoutError() });
       return;
     }
 
@@ -113,6 +133,7 @@ export class App {
       error: err => {
         this.timeoutLoading.set(false);
         this.timeoutError.set(err.error?.error || 'Login failed. Please check your password.');
+        this.messages.add({ severity: 'error', summary: 'Sign-in failed', detail: this.timeoutError() });
       },
     });
   }

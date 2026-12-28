@@ -1,4 +1,5 @@
-import { Component, OnInit, computed, signal } from '@angular/core';
+import { Component, OnInit, computed, inject, signal } from '@angular/core';
+import { MessageService } from 'primeng/api';
 import { CommonModule } from '@angular/common';
 import { HttpErrorResponse } from '@angular/common/http';
 import { ActivatedRoute, RouterModule } from '@angular/router';
@@ -23,10 +24,9 @@ import { ScriptService } from '../../services/script.service';
 })
 export class ScriptAttachments implements OnInit {
   readonly loading = signal(true);
-  readonly loadError = signal('');
+  private readonly messages = inject(MessageService);
   readonly details = signal<ScriptConfigurationDetail | null>(null);
   readonly attachmentActionLoading = signal(false);
-  readonly attachmentStatusMessage = signal('');
 
   scriptId = 0;
 
@@ -59,8 +59,6 @@ export class ScriptAttachments implements OnInit {
     if (showLoader) {
       this.loading.set(true);
     }
-    this.loadError.set('');
-
     this.scriptService.getScriptConfiguration(this.scriptId).subscribe({
       next: (data) => {
         this.details.set(data);
@@ -68,7 +66,7 @@ export class ScriptAttachments implements OnInit {
       },
       error: (error: HttpErrorResponse) => {
         this.details.set(null);
-        this.loadError.set(this.buildLoadErrorMessage(error));
+        this.messages.add({severity: 'error', summary: 'Unable to load attachments', detail: this.buildLoadErrorMessage(error)});
         this.loading.set(false);
       },
     });
@@ -103,7 +101,6 @@ export class ScriptAttachments implements OnInit {
     }
 
     this.attachmentActionLoading.set(true);
-    this.attachmentStatusMessage.set('');
 
     this.scriptService.getScriptConfigurationAttachment(this.scriptId, attachmentPath, mode).subscribe({
       next: (blob) => {
@@ -124,7 +121,7 @@ export class ScriptAttachments implements OnInit {
       },
       error: () => {
         this.attachmentActionLoading.set(false);
-        this.attachmentStatusMessage.set('Unable to open/download this attachment right now.');
+        this.messages.add({severity: 'error', summary: 'Unable to retrieve attachment'});
       },
     });
   }

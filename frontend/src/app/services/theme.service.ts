@@ -342,13 +342,13 @@ export class ThemeService {
       primary,
       primaryDark: this.mixWithBlack(primary, isDrogevate || isRegulatory ? 0.22 : 0.14),
       accent: isDrogevate ? '#9ed8f5' : isLabNight ? '#a3e635' : isGlass ? '#bff4ff' : this.mixWithWhite(primary, 0.32),
-      sidebarBgLight: isDrogevate ? '#204985' : isRegulatory ? '#f8fafc' : isGlass ? 'rgba(255, 255, 255, 0.78)' : '#ffffff',
+      sidebarBgLight: isDrogevate ? '#f4f8fd' : isRegulatory ? '#f8fafc' : isGlass ? 'rgba(255, 255, 255, 0.78)' : '#ffffff',
       sidebarBgDark: isDrogevate ? '#14345f' : isLabNight ? '#071018' : isRegulatory ? '#111827' : isGlass ? 'rgba(13, 27, 38, 0.88)' : '#111827',
-      sidebarActiveLight: isDrogevate ? 'rgba(255, 255, 255, 0.14)' : `rgba(${r}, ${g}, ${b}, ${isGlass ? '0.16' : '0.12'})`,
+      sidebarActiveLight: isDrogevate ? '#e6effb' : `rgba(${r}, ${g}, ${b}, ${isGlass ? '0.16' : '0.12'})`,
       sidebarActiveDark: isDrogevate ? 'rgba(158, 216, 245, 0.18)' : `rgba(${r}, ${g}, ${b}, ${isLabNight ? '0.24' : '0.18'})`,
-      sidebarTextLight: isDrogevate ? '#ffffff' : '#0f172a',
+      sidebarTextLight: '#0f172a',
       sidebarTextDark: '#f8fafc',
-      sidebarMutedLight: isDrogevate ? '#c4d9f3' : '#64748b',
+      sidebarMutedLight: '#64748b',
       sidebarMutedDark: isDrogevate ? '#bdd4f4' : isLabNight ? '#89b7cb' : '#94a3b8'
     };
   }

@@ -10,7 +10,7 @@ export const authGuard: CanActivateFn = () => {
     return true;
   }
 
-  return router.createUrlTree(['/']);
+  return router.createUrlTree(['/login']);
 };
 
 export const guestGuard: CanActivateFn = () => {
@@ -21,7 +21,7 @@ export const guestGuard: CanActivateFn = () => {
     return true;
   }
 
-  return router.createUrlTree(['/dashboard']);
+  return router.createUrlTree(['/my-apps']);
 };
 
 export const adminGuard: CanActivateFn = () => {
@@ -30,7 +30,7 @@ export const adminGuard: CanActivateFn = () => {
 
   if (authService.isAdmin()) return true;
 
-  return router.createUrlTree(['/dashboard']);
+  return router.createUrlTree(['/my-apps']);
 };
 
 export const editGuard: CanActivateFn = () => {
@@ -39,13 +39,13 @@ export const editGuard: CanActivateFn = () => {
 
   if (authService.canEdit()) return true;
 
-  return router.createUrlTree(['/dashboard']);
+  return router.createUrlTree(['/my-apps']);
 };
 
 export const platformGuard: CanActivateFn = (route: ActivatedRouteSnapshot) => {
   const authService = inject(AuthService);
   const router = inject(Router);
-  const platform = route.paramMap.get('platform');
+  const platform = route.paramMap.get('platform') ?? route.data['platform'];
   const access = authService.user()?.platformAccess || ['test-automation'];
-  return platform && access.includes(platform as any) ? true : router.createUrlTree(['/']);
+  return platform && access.includes(platform) ? true : router.createUrlTree(['/my-apps']);
 };

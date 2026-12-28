@@ -54,7 +54,7 @@ export class Dashboard implements OnInit, OnDestroy {
     });
     
     // Bulletproof Auto-Refresh: Update entire dashboard every 30 seconds silently
-    this.statInterval = setInterval(() => this.loadData(), 30000);
+    this.statInterval = setInterval(() => this.loadData(true), 30000);
   }
 
   ngOnDestroy() {
@@ -62,8 +62,8 @@ export class Dashboard implements OnInit, OnDestroy {
     this.scriptRegistrySubscription?.unsubscribe();
   }
 
-  loadData() {
-    this.executionService.getStats().subscribe({
+  loadData(background = false) {
+    this.executionService.getStats(background).subscribe({
       next: (data) => {
         this.stats.set(data);
         this.initCharts();

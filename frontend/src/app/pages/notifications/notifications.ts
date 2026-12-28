@@ -12,7 +12,6 @@ import { IconFieldModule } from 'primeng/iconfield';
 import { InputIconModule } from 'primeng/inputicon';
 import { DatePickerModule } from 'primeng/datepicker';
 import { MessageService } from 'primeng/api';
-import { AlertOverlayComponent } from '../../components/alert-overlay/alert-overlay';
 import { AlertOverlayService } from '../../services/alert-overlay.service';
 
 import { NotificationService, AppNotification } from '../../services/notification.service';
@@ -33,9 +32,7 @@ import { NotificationService, AppNotification } from '../../services/notificatio
     IconFieldModule,
     InputIconModule,
     DatePickerModule,
-    AlertOverlayComponent,
   ],
-  providers: [MessageService],
   templateUrl: './notifications.html',
   styleUrl: './notifications.scss',
 })

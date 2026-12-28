@@ -1,4 +1,4 @@
-<![CDATA[# 🧪 Noesis Testing Platform
+# NOESIS Manager
 
 > **Enterprise-grade test automation management platform** for orchestrating, executing, and monitoring System Testing (ST) automation scripts — built for QA teams that demand visibility, control, and speed.
 
@@ -23,9 +23,9 @@
 
 ## Overview
 
-**Noesis Testing Platform** is a full-stack web application designed to centralize and streamline the management of automated system tests. It provides a unified interface for browsing test scripts, organizing them into reusable test suites, triggering executions (on-demand or scheduled), and reviewing results — all with real-time feedback through live log streaming.
+**NOESIS Manager** is a full-stack web application designed to centralize and streamline the management of automated system tests. It provides a unified interface for browsing test scripts, organizing them into reusable test suites, triggering executions (on-demand or scheduled), and reviewing results — all with real-time feedback through live log streaming.
 
-The platform bridges the gap between test automation frameworks (Maven + TestNG) and QA teams by providing an intuitive web dashboard that surfaces execution trends, failure analysis, and notification-based alerting.
+The platform bridges the gap between test automation frameworks (Playwright YAML) and QA teams by providing an intuitive web dashboard that surfaces execution trends, failure analysis, and notification-based alerting.
 
 ---
 
@@ -41,12 +41,12 @@ The platform bridges the gap between test automation frameworks (Maven + TestNG)
 - Browse, search, and filter all registered ST automation scripts
 - Organize scripts by **categories** (Configuration, Feature, Manual, Sanity, API, etc.)
 - Enable/disable individual scripts
-- **Sync from source** — automatically discover and register scripts from the automation project (supports both local filesystem and Git repository sources)
+- **Sync from source** — discover and register YAML scenarios from the configured Playwright checkout
 - Tag-based metadata for flexible organization
 
 ### 🧩 Test Suites
 - Create custom groupings of scripts for batch execution
-- Configure parallel execution with adjustable thread counts
+- Organize scenarios into reusable execution order
 - Suite-level metadata and descriptions
 - Reusable across scheduled and on-demand runs
 
@@ -55,7 +55,7 @@ The platform bridges the gap between test automation frameworks (Maven + TestNG)
 - **Scheduled execution** — cron-based recurring runs and one-time scheduled runs via date picker
 - **Live log updates** — execution output is polled from the Java API while a run is active
 - **Stop running executions** — graceful termination of active runs
-- Maven + TestNG integration with dynamic `testng.xml` generation
+- Playwright scenario execution with live step checkpoints
 
 ### 📜 History & Reporting
 - Paginated execution history with status-based filtering
@@ -101,7 +101,7 @@ The platform bridges the gap between test automation frameworks (Maven + TestNG)
 │  └────┬─────┘ └────┬─────┘ └────┬─────┘ └──────┬────────┘  │
 │       │             │            │               │           │
 │       └─────────────┴────────────┴───────────────┘           │
-│                          │  HTTP + WebSocket                 │
+│                          │  HTTP + polling                 │
 └──────────────────────────┼───────────────────────────────────┘
                            │
 ┌──────────────────────────┼───────────────────────────────────┐
@@ -119,7 +119,7 @@ The platform bridges the gap between test automation frameworks (Maven + TestNG)
 │  └────────────────────────────────────────────────────────┘  │
 │                          │                                   │
 │  ┌───────────────────────┼────────────────────────────────┐  │
-│  │          Test Execution Engine (Maven + TestNG)        │  │
+│  │          Test Execution Engine (Playwright YAML)        │  │
 │  └────────────────────────────────────────────────────────┘  │
 └──────────────────────────────────────────────────────────────┘
 ```
@@ -134,7 +134,7 @@ The platform bridges the gap between test automation frameworks (Maven + TestNG)
 | **Backend**   | Java 17, JDK HttpServer, JDBC                        |
 | **Database**  | PostgreSQL 14+                                       |
 | **Auth**      | JWT (JSON Web Tokens), bcrypt password hashing       |
-| **Execution** | Maven, TestNG, dynamic XML generation                |
+| **Execution** | Node.js and the Noesis Playwright YAML runner                |
 | **Scheduler** | Java-backed scheduled run persistence                 |
 | **Logging**   | Plain Java logging, centralized app_logs table        |
 | **Security**  | CORS, JWT, role-based access control                  |
@@ -149,12 +149,12 @@ Before setting up the project, ensure the following software is installed:
 
 | Software          | Version    | Purpose                            |
 |:------------------|:-----------|:-----------------------------------|
-| **Node.js**       | 18+        | Frontend tooling only              |
+| **Node.js**       | 18+        | Angular tooling and Playwright execution              |
 | **npm**           | 10+        | Package management                 |
 | **PostgreSQL**    | 14+        | Primary database                   |
 | **Angular CLI**   | 21+        | Frontend build & serve             |
-| **Java JDK**      | 17         | Backend runtime and TestNG execution |
-| **Apache Maven**  | 3.8+       | Test project build tool            |
+| **Java JDK**      | 17         | Backend runtime |
+| **Apache Maven**  | 3.8+       | Backend build tool            |
 
 ---
 
@@ -286,21 +286,26 @@ Noesis_Testing/
 - Session timeout detection with automatic redirect
 - Profile management (name, email, avatar upload with client-side compression)
 
-### Script Sync Engine
-The platform supports two modes for discovering and registering ST Automation scripts:
-- **Local filesystem** — scans a configured directory for TestNG test classes
-- **Git repository** — clones/pulls from a remote Git repository and parses the test source tree
+### Playwright script workflow
 
-Discovered scripts are automatically categorized based on naming conventions and registered in the database.
+The Test Automation workspace reads the checked-out branch of the [Noesis Playwright repository](https://github.com/prashantguleria/noesis-automation-playwright). Set `PLAYWRIGHT_AUTOMATION_PATH` in `backend/.env`. The Windows default is `D:/noesis-automation-playwright`. Prepare that checkout with `npm ci`, `npm run build`, and `npx playwright install chromium`. If you use a custom browser installation, set `PLAYWRIGHT_BROWSERS_PATH` to its browser cache when launching Manager.
 
-### Execution Pipeline
-1. User selects scripts or a test suite
-2. Backend generates a dynamic `testng.xml` configuration
-3. Maven process is spawned with the generated configuration
-4. Live log output is polled from the Java API while the run is active
-5. Results (pass/fail/error/skipped) are parsed and persisted per-script
-6. Notifications are generated upon completion
-7. Dashboard statistics are updated
+1. Open **Test Automation** from the Manager launcher and sign in. For an empty database, set `NOESIS_MASTER_PASSWORD` locally before backend startup. Startup provisions `shivanshu_dev` as administrator. Existing accounts are managed in **User Management**.
+2. Open **Scripts** and sync the catalog after switching branches or adding files. The catalog discovers YAML scenarios and reusable flows. Java script rows remain available to historical runs.
+3. Open **Runner**, select scenarios or a saved suite, and choose a ready target, mode and browser options. Suites run scenarios in dependency order, one at a time, and track individual outcomes.
+4. During a supported post-execution run, choose **Pause at next step** and wait for the checkpoint. Correct the pending or later steps in the YAML editor, save, and resume in the same browser session. Setup and completed steps must remain intact.
+5. Use **Execution History** to review logs, per-scenario outcomes and the runner's reports. Workspace changes are saved to the local automation checkout.
+### Playwright suites
+
+Use **Test Suites** to group scenarios, move them up or down in the saved sequence, and review which suites are ready. The Runner expands configured prerequisites before their dependents. Runs launched from an unchanged suite are linked to its **Last Run** status and detail.
+
+To install the starter suites, first sync the Playwright catalog and configure the PostgreSQL connection with normal PG* settings or a PostgreSQL password prompt. Run from the repository root using PowerShell 7:
+
+```powershell
+./database/seed-playwright-suites.ps1 -AutomationRoot D:/noesis-automation-playwright
+```
+
+The script uses the checkout’s run plans to build ordered sign-in smoke, Passport access, Configuration regression, Intake regression, manual Intake, and Intake review suites. Existing suites with matching names are kept unless `-Replace` is passed. Take a database backup before using `-Replace`, which deletes saved suites and their linked inactive schedules. The script checks catalog coverage before making changes and refuses replacement while suite schedules are active.
 
 ### Scheduling System
 - **Recurring runs** — define cron expressions for automated periodic execution
@@ -384,12 +389,9 @@ The backend is configured via `backend/.env` (copy from `backend/.env.example`).
 | **DB pool size**            | `DB_CONNECTION_LIMIT`                                                      | `10`                                                              |
 | **JWT secret**              | `JWT_SECRET`                                                               | `noesis-testing-jwt-secret-change-in-production`                  |
 | **JWT expiry**              | `JWT_EXPIRES_IN`                                                           | `24h`                                                             |
-| **Automation source**       | `ST_AUTOMATION_SOURCE`                                                     | `git` (or `local`)                                                |
-| **Automation workspace**    | `ST_AUTOMATION_PATH`                                                       | `D:\\ST Automation`                                               |
-| **Automation repo (git)**   | `ST_AUTOMATION_GIT_REPO_URL`, `ST_AUTOMATION_GIT_BRANCH`                   | `https://github.com/prashantguleria/AutomationTesting.git`, `main` |
-| **Automation cache (git)**  | `ST_AUTOMATION_GIT_CACHE_PATH`                                              | `D:\\ST Automation\\.cache\\automation-testing-repo`               |
-| **Reports output**          | `ST_AUTOMATION_REPORTS_PATH`                                                | `D:\\ST Automation\\noesis-reports`                               |
-| **Maven home**              | `MAVEN_HOME`                                                               | `C:\\Program Files\\Apache\\maven`                                |
+| **Automation checkout** | `PLAYWRIGHT_AUTOMATION_PATH` | `D:/noesis-automation-playwright` |
+| **Reports output** | `PLAYWRIGHT_REPORTS_PATH` | `.noesis-playwright-reports` |
+| **Initial administrator password** | `NOESIS_MASTER_PASSWORD` | Set locally for an empty database |
 | **Frontend origin (CORS)**  | `CORS_ORIGIN`                                                              | `http://localhost:4200`                                           |
 
 **Backend base URL:** `http://localhost:<PORT>` (default: `http://localhost:3000`)
@@ -439,4 +441,3 @@ Please ensure all code follows the existing patterns and conventions established
 ## License
 
 This project is proprietary software developed by **Drogevate Solutions Private Limited**. All rights reserved.
-]]>

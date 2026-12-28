@@ -1,38 +1,94 @@
 <div class="launcher-page">
-  <header class="topbar">
+  <header class="apps-header">
     <a class="brand" routerLink="/" aria-label="Noesis Manager home">
-      <span class="brand-mark">N</span>
+      <img class="brand-mark noesis-logo-image" src="assets/images/noesis-logo.jpg" alt="" />
       <span class="brand-lockup"><strong>NOESIS</strong><em>Manager</em></span>
     </a>
+    <div class="apps-tools">
+      <a class="apps-link" routerLink="/my-apps"><i class="pi pi-th-large" aria-hidden="true"></i> My Apps</a>
+      @if (auth.isAdmin()) {
+        <a class="apps-link" routerLink="/users"><i class="pi pi-users" aria-hidden="true"></i> User Management</a>
+      }
+      <label class="app-search">
+        <i class="pi pi-search" aria-hidden="true"></i>
+        <input type="search" aria-label="Find an application" placeholder="Find an application" [ngModel]="searchQuery()" (ngModelChange)="searchQuery.set($event)" />
+      </label>
+    </div>
   </header>
 
   <main>
-    <section class="hero">
-      <div class="hero-logo"><img src="/assets/images/noesis-manager-mark.svg" alt="Noesis Manager" /></div>
-      <h1>Welcome to <span>NOESIS <sup>Manager</sup></span></h1>
+    @if (gateway.data()?.announcements?.[0]; as announcement) {
+      <div class="announcement"><i class="pi pi-megaphone" aria-hidden="true"></i><div><strong>{{ announcement.title }}</strong><p>{{ announcement.message }}</p></div></div>
+    }
+    <section class="hero" aria-labelledby="welcome-heading">
+      <div class="hero-logo"><img class="noesis-logo-image" src="assets/images/noesis-logo.jpg" alt="" /></div>
+      <h1 id="welcome-heading">Welcome to NOESIS Manager</h1>
       <p>Select an application to get started</p>
     </section>
 
-    <section class="workspace-section">
-      <div class="section-heading"><div><span class="section-kicker">{{workspaceKicker()}}</span><h2>{{workspaceHeading()}}</h2></div>@if (auth.isLoggedIn() && visiblePlatforms().length) { <span class="assigned-summary"><i class="pi pi-check-circle"></i> {{visiblePlatforms().length}} assigned</span> }</div>
-      <div class="platform-grid" aria-label="Noesis applications">
-        @for (platform of visiblePlatforms(); track platform.id; let index = $index) {
-          <button class="platform-card" [class]="'platform-card ' + platform.accent" (click)="launch(platform)">
-            <span class="card-accent"></span>
-            <span class="card-header"><span class="icon-wrap"><i [class]="'pi ' + platform.icon"></i></span><span class="card-number">0{{index + 1}}</span></span>
-            <span class="card-body"><span class="card-title">{{platform.name}}</span><span class="card-copy">{{platform.description}}</span></span>
-            <span class="card-footer"><span>{{auth.isLoggedIn() ? 'Open workspace' : 'Sign in to continue'}}</span><span class="arrow"><i class="pi pi-arrow-up-right"></i></span></span>
+    <section class="app-grid" aria-label="My applications">
+      @for (platform of visiblePlatforms(); track platform.id) {
+        @let state = platformState(platform.id);
+        @let unavailable = state?.status === 'maintenance' || state?.status === 'unavailable';
+        <article class="app-card" [class]="platform.accent">
+          <div class="card-heading">
+            <span class="app-icon"><i [class]="'pi ' + platform.icon" aria-hidden="true"></i></span>
+            <h2>{{ state?.name || platform.name }}</h2>
+            @if (auth.isLoggedIn()) {
+              <button type="button" class="favorite" [attr.aria-pressed]="isFavorite(platform.id)"
+                [attr.aria-label]="'Favorite ' + platform.name" [disabled]="switching() || updatingFavorite()" (click)="toggleFavorite(platform.id)">
+                <i [class]="isFavorite(platform.id) ? 'pi pi-star-fill' : 'pi pi-star'" aria-hidden="true"></i>
+              </button>
+            }
+          </div>
+          <p class="description">{{ platform.description }}</p>
+          @if (state?.maintenanceMessage) { <p class="maintenance">{{ state?.maintenanceMessage }}</p> }
+          <button type="button" class="launch" [disabled]="unavailable || switching() || updatingFavorite()"
+            [attr.aria-label]="(auth.isLoggedIn() ? 'Launch ' : 'Sign in to ') + platform.name" (click)="launch(platform)">
+            {{ state?.status === 'maintenance' ? 'Under maintenance' : unavailable ? 'Unavailable' : auth.isLoggedIn() ? 'Launch' : 'Sign in to continue' }}
+            @if (!unavailable) { <i class="pi pi-arrow-right" aria-hidden="true"></i> }
           </button>
+        </article>
+      } @empty {
+        @if (appsReady()) {
+          <p class="empty">{{ appsLoadFailed() ? 'Applications are temporarily unavailable.' : searchQuery().trim() ? 'No applications match your search.' : 'No applications are assigned to your account.' }}</p>
         }
-      </div>
-      @if (auth.isLoggedIn() && visiblePlatforms().length === 0) {
-        <div class="empty-access">
-          <span class="empty-icon"><i class="pi pi-lock"></i></span>
-          <div><h3>No applications assigned</h3><p>Your account is active, but no workspace access has been granted. Contact a Noesis administrator.</p></div>
-        </div>
       }
     </section>
+
+    @if (auth.isLoggedIn() && appsReady() && !appsLoadFailed() && requestablePlatforms().length) {
+      <button type="button" class="request-access" (click)="openRequest()"><i class="pi pi-key" aria-hidden="true"></i> Request application access</button>
+    }
   </main>
 
-  <footer><span>&copy; {{year}} Drogevate. All rights reserved.</span><span>Noesis Manager</span></footer>
+  <footer>&copy; {{ year }} Drogevate. All rights reserved.</footer>
+
+  <p-dialog header="Request application access" [visible]="showAccessRequest()" (visibleChange)="showAccessRequest.set($event)"
+    [modal]="true" [draggable]="false" [resizable]="false" [style]="{ width: 'min(600px, 94vw)' }" [closable]="!requestSaving()">
+    <form class="access-form" (ngSubmit)="submitRequest()">
+      <label>Application
+        <select name="platform" [(ngModel)]="requestForm.platformId">
+          @for (platform of requestablePlatforms(); track platform.id) { <option [value]="platform.id">{{ platform.name }}</option> }
+        </select>
+      </label>
+      <label>Required role
+        <select name="role" [(ngModel)]="requestForm.requestedRole">
+          <option value="viewer">Viewer</option><option value="tester">Tester</option><option value="admin">Administrator</option>
+        </select>
+      </label>
+      <label class="full">Business justification
+        <textarea name="justification" [(ngModel)]="requestForm.justification" rows="4"></textarea>
+      </label>
+      <label>Temporary access until <input name="expires" type="datetime-local" [(ngModel)]="requestForm.temporaryUntil" /></label>
+      <label>Environment
+        <select name="environment" [(ngModel)]="requestForm.environments[0]">
+          <option value="development">Development</option><option value="uat">UAT</option><option value="production">Production</option>
+        </select>
+      </label>
+      <div class="access-actions full">
+        <button type="button" (click)="showAccessRequest.set(false)" [disabled]="requestSaving()">Cancel</button>
+        <button type="submit" class="submit" [disabled]="requestSaving()">Submit request</button>
+      </div>
+    </form>
+  </p-dialog>
 </div>

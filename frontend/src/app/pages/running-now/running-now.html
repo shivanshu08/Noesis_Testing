@@ -19,7 +19,7 @@
       </span>
       <span class="workflow-copy">
         <i class="pi pi-info-circle"></i>
-        Pause safely halts the active process. Rebuild validates workspace changes. Resume continues with a fresh execution process.
+        Pause waits for the next top-level YAML step. Edit that step and resume to continue in the same Playwright session.
       </span>
     </div>
   </div>
@@ -52,11 +52,13 @@
               <small>{{ run.totalScripts || 0 }} script{{ (run.totalScripts || 0) === 1 ? '' : 's' }}</small>
             </div>
           </td>
-          <td><p-tag [value]="run.status | titlecase" [severity]="statusSeverity(run.status)" /></td>
+          <td><p-tag [value]="run.runMetadata?.pauseRequested && run.status === 'running' ? 'Pause requested' : (run.status | titlecase)" [severity]="statusSeverity(run.status)" /></td>
           <td>
             <div class="progress-cell">
               <p-progressBar [value]="progress(run)" [showValue]="false"></p-progressBar>
-              <small>{{ progress(run) }}%</small>
+              @if (run.runMetadata?.checkpoint?.step) {
+                <small>Step {{ run.runMetadata.checkpoint.step }} of {{ run.runMetadata.checkpoint.total }} · {{ run.runMetadata.checkpoint.name }}</small>
+              } @else { <small>{{ progress(run) }}%</small> }
             </div>
           </td>
           <td>{{ run.startedAt || run.createdAt | date:'short' }}</td>
@@ -67,7 +69,9 @@
             <div class="row-actions">
               <p-button icon="pi pi-pause" [outlined]="true" severity="warn" pTooltip="Pause execution" [disabled]="!canPause(run) || isBusy(run.id)" [loading]="isBusy(run.id)" styleClass="row-action-btn pause" (onClick)="pause(run)" />
               <p-button icon="pi pi-play" severity="success" pTooltip="Resume execution" [disabled]="!canResume(run) || isBusy(run.id)" [loading]="isBusy(run.id)" styleClass="row-action-btn resume" (onClick)="resume(run)" />
-              <p-button icon="pi pi-wrench" [outlined]="true" severity="info" pTooltip="Rebuild paused workspace" [disabled]="!canRebuild(run) || isBusy(run.id)" [loading]="isBusy(run.id)" styleClass="row-action-btn rebuild" (onClick)="rebuild(run)" />
+              @if (run.status === 'paused' && run.runMetadata?.activeScriptId) {
+                <a pButton icon="pi pi-file-edit" aria-label="Edit pending YAML" pTooltip="Edit pending YAML" [routerLink]="['/scripts',run.runMetadata.activeScriptId,'configuration']" [queryParams]="{pausedRun:run.id}"></a>
+              }
               <p-button icon="pi pi-stop" [outlined]="true" severity="danger" pTooltip="Stop execution" [disabled]="isBusy(run.id)" [loading]="isBusy(run.id)" styleClass="row-action-btn stop" (onClick)="stop(run)" />
               <p-button icon="pi pi-external-link" [outlined]="true" severity="secondary" pTooltip="Open details" styleClass="row-action-btn details" [routerLink]="['/run', run.id]" />
             </div>

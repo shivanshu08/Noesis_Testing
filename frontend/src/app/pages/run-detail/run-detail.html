@@ -24,12 +24,13 @@
       />
 
       @if (run(); as r) {
-        @if (auth.canRun()) {
+        @if (auth.canRun() && r.status !== 'running' && r.status !== 'paused' && r.status !== 'queued') {
           <p-button label="Trigger Re-run" icon="pi pi-refresh" severity="secondary" size="small" (onClick)="openRerunDialog()" />
           <p-button label="Retry Failed" icon="pi pi-replay" severity="danger" size="small" styleClass="retry-failed-btn" (onClick)="retryFailedScripts()" />
         }
 
-        @if (r.status === 'running') {
+        @if (r.status === 'running' || r.status === 'paused') {
+          @if (auth.canEdit()) { <a pButton label="Execution controls" icon="pi pi-sliders-h" routerLink="/running-now"></a> }
           <p-button
             [label]="autoRefreshEnabled ? 'Auto-refresh On' : 'Auto-refresh Off'"
             icon="pi pi-bolt"
@@ -427,8 +428,13 @@
                 <span class="val">{{ gitRepositoryDisplay }}</span>
               </div>
               <div class="info-row">
-                <span class="key"><i class="pi pi-file"></i>Suite XML</span>
-                <span class="val">{{ getRunMetadataValue('suiteFileName') }}</span>
+                @if (r.runMetadata?.engine === 'playwright') {
+                  <span class="key"><i class="pi pi-compass"></i>Playwright target</span>
+                  <span class="val">{{ r.runMetadata?.target || 'Runner default' }}</span>
+                } @else {
+                  <span class="key"><i class="pi pi-file"></i>Suite XML</span>
+                  <span class="val">{{ getRunMetadataValue('suiteFileName') }}</span>
+                }
               </div>
               <div class="info-row">
                 <span class="key"><i class="pi pi-folder-open"></i>Reports Directory</span>

@@ -68,7 +68,7 @@ type ToastPosition =
     </ng-container>
 
     <ng-container *ngIf="showToast">
-      <p-toast [position]="toastPosition" styleClass="noesis-toast-alert" />
+      <p-toast [position]="toastPosition" [baseZIndex]="100200" styleClass="noesis-toast-alert" />
     </ng-container>
   `,
 })

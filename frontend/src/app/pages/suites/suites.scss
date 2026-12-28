@@ -1239,3 +1239,33 @@
     align-items: flex-start;
   }
 }
+.suite-order-heading {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: .5rem;
+  align-items: baseline;
+}
+
+.suite-order-heading small, .suite-unavailable { color: var(--noesis-text-secondary); }
+.suite-unavailable { display: block; margin-top: .3rem; }
+
+.suite-order {
+  list-style: none;
+  margin: .5rem 0 0;
+  padding: .25rem .5rem;
+  max-height: 260px;
+  overflow: auto;
+  border: 1px solid var(--noesis-border);
+  border-radius: 8px;
+}
+
+.suite-order li {
+  display: flex;
+  align-items: center;
+  gap: .4rem;
+  padding: .3rem .15rem;
+}
+
+.suite-order li + li { border-top: 1px solid var(--noesis-border); }
+.ordered-script-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }

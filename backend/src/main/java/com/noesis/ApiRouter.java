@@ -7,7 +7,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
-class ApiRouter extends NotificationFeature {
+class ApiRouter extends GatewayFeature {
   protected void handle(HttpExchange ex) throws IOException {
     try {
       addCors(ex);
@@ -29,12 +29,37 @@ class ApiRouter extends NotificationFeature {
         return;
       }
 
+      if (method.equals("GET") && path.equals("/api/gateway/public")) { gatewayPublic(ex); return; }
+
       Auth auth = auth(ex);
       if (auth == null) return;
 
+      boolean testAutomationApi = path.startsWith("/api/scripts")
+          || path.startsWith("/api/suites")
+          || path.startsWith("/api/execution");
+      if (testAutomationApi) {
+        if (auth.platform != null && !auth.platform.isBlank() && !"test-automation".equals(auth.platform))
+          throw new ApiException(403, "This session is scoped to a different workspace.");
+        if (!hasPlatformAccess(auth.userId, "test-automation", str(auth.environment)))
+          throw new ApiException(403, "You do not have access to Test Automation.");
+      }
+
       if (path.equals("/api/auth/me") && method.equals("GET")) me(ex, auth);
+      else if (path.equals("/api/gateway") && method.equals("GET")) gateway(ex, auth);
+      else if (path.equals("/api/gateway/preferences") && method.equals("PUT")) gatewayPreferences(ex, auth);
+      else if (path.equals("/api/gateway/switch") && method.equals("POST")) switchGatewayContext(ex, auth);
+      else if (path.equals("/api/gateway/access-requests") && method.equals("GET")) accessRequests(ex, auth);
+      else if (path.equals("/api/gateway/access-requests") && method.equals("POST")) createAccessRequest(ex, auth);
+      else if (match(path, "/api/gateway/access-requests/(\\d+)") && method.equals("PUT")) reviewAccessRequest(ex, auth, id(path));
+      else if (path.equals("/api/gateway/admin") && method.equals("GET")) gatewayAdmin(ex, auth);
+      else if (path.equals("/api/gateway/platforms") && method.equals("PUT")) updatePlatform(ex, auth);
+      else if (path.equals("/api/gateway/announcements") && method.equals("POST")) createAnnouncement(ex, auth);
+      else if (path.equals("/api/gateway/templates") && method.equals("POST")) createAccessTemplate(ex, auth);
       else if (path.equals("/api/auth/renew") && method.equals("POST")) renew(ex, auth);
       else if (path.equals("/api/auth/change-password") && method.equals("PUT")) changePassword(ex, auth);
+      else if (path.equals("/api/auth/mfa/setup") && method.equals("POST")) mfaSetup(ex, auth);
+      else if (path.equals("/api/auth/mfa/enable") && method.equals("POST")) mfaEnable(ex, auth);
+      else if (path.equals("/api/auth/mfa/disable") && method.equals("POST")) mfaDisable(ex, auth);
       else if (path.equals("/api/auth/profile") && method.equals("PUT")) profile(ex, auth);
       else if (path.equals("/api/users") && method.equals("GET")) users(ex, auth);
       else if (path.equals("/api/users") && method.equals("POST")) createUser(ex, auth);
@@ -42,6 +67,7 @@ class ApiRouter extends NotificationFeature {
       else if (match(path, "/api/users/(\\d+)/lock") && method.equals("PUT")) lockUser(ex, auth, id(path));
       else if (match(path, "/api/users/(\\d+)") && method.equals("DELETE")) deleteUser(ex, auth, id(path));
       else if (path.equals("/api/scripts") && method.equals("GET")) scripts(ex, auth, query);
+      else if (path.equals("/api/scripts/targets") && method.equals("GET")) targets(ex);
       else if (path.equals("/api/scripts/categories") && method.equals("GET")) categories(ex, auth);
       else if (path.equals("/api/scripts/delete-multiple") && method.equals("POST")) deleteScripts(ex, auth);
       else if (path.equals("/api/scripts/sync") && method.equals("POST")) syncScripts(ex, auth);
@@ -51,12 +77,12 @@ class ApiRouter extends NotificationFeature {
       else if (match(path, "/api/scripts/assignments/(\\d+)") && method.equals("PUT")) updateAssignments(ex, auth, lastId(path));
       else if (match(path, "/api/scripts/(\\d+)/dependencies") && method.equals("PUT")) updateScriptDependencies(ex, auth, id(path));
       else if (match(path, "/api/scripts/(\\d+)/configuration") && method.equals("GET")) scriptConfiguration(ex, auth, id(path));
-      else if (match(path, "/api/scripts/(\\d+)/configuration/file-content") && method.equals("GET")) fileContent(ex, query);
+      else if (match(path, "/api/scripts/(\\d+)/configuration/file-content") && method.equals("GET")) fileContent(ex, auth, id(path), query);
       else if (match(path, "/api/scripts/(\\d+)/configuration/file") && method.equals("PUT")) updateFile(ex, auth, id(path));
       else if (match(path, "/api/scripts/(\\d+)/configuration/changes") && method.equals("GET")) configurationChanges(ex, auth, id(path), query);
       else if (match(path, "/api/scripts/(\\d+)/configuration/changes/(\\d+)") && method.equals("GET")) configurationChange(ex, auth, id(path), lastId(path));
-      else if (match(path, "/api/scripts/(\\d+)/configuration/attachment") && method.equals("GET")) attachment(ex, query);
-      else if (match(path, "/api/scripts/(\\d+)") && method.equals("GET")) script(ex, id(path));
+      else if (match(path, "/api/scripts/(\\d+)/configuration/attachment") && method.equals("GET")) attachment(ex, auth, id(path), query);
+      else if (match(path, "/api/scripts/(\\d+)") && method.equals("GET")) script(ex, auth, id(path));
       else if (match(path, "/api/scripts/(\\d+)") && method.equals("PUT")) updateScript(ex, auth, id(path));
       else if (match(path, "/api/scripts/(\\d+)") && method.equals("DELETE")) deleteScript(ex, auth, id(path));
       else if (path.equals("/api/suites") && method.equals("GET")) suites(ex, auth);

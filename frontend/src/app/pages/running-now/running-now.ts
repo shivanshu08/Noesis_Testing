@@ -16,7 +16,6 @@ import { AuthService } from '../../services/auth.service';
   selector: 'app-running-now',
   standalone: true,
   imports: [CommonModule, RouterModule, ButtonModule, TableModule, TagModule, CardModule, ProgressBarModule, TooltipModule],
-  providers: [MessageService],
   templateUrl: './running-now.html',
   styleUrl: './running-now.scss',
 })
@@ -43,14 +42,14 @@ export class RunningNow implements OnInit, OnDestroy {
 
   loadRuns(showLoader = true): void {
     if (showLoader) this.loading.set(true);
-    this.executionService.getRuns({ limit: 200 }).subscribe({
+    this.executionService.getRuns({ limit: 200 }, !showLoader).subscribe({
       next: (runs) => {
         this.runs.set(runs.filter((run) => ['queued', 'running', 'paused'].includes(String(run.status).toLowerCase())));
         this.loading.set(false);
       },
       error: () => {
         this.loading.set(false);
-        this.messageService.add({ severity: 'error', summary: 'Load Failed', detail: 'Could not load running executions.' });
+        if (showLoader) this.messageService.add({ severity: 'error', summary: 'Load Failed', detail: 'Could not load running executions.' });
       },
     });
   }
@@ -63,10 +62,6 @@ export class RunningNow implements OnInit, OnDestroy {
     this.control(run.id, 'resume', () => this.executionService.resumeRun(run.id), 'Resume requested.');
   }
 
-  rebuild(run: ExecutionRun): void {
-    this.control(run.id, 'rebuild', () => this.executionService.rebuildRun(run.id), 'Rebuild started.');
-  }
-
   stop(run: ExecutionRun): void {
     this.control(run.id, 'stop', () => this.executionService.stopRun(run.id), 'Stop requested.');
   }
@@ -76,14 +71,10 @@ export class RunningNow implements OnInit, OnDestroy {
   }
 
   canPause(run: ExecutionRun): boolean {
-    return ['queued', 'running'].includes(String(run.status).toLowerCase());
+    return run.status === 'running' && run.runMetadata?.pauseSupported === true && !run.runMetadata.pauseRequested;
   }
 
   canResume(run: ExecutionRun): boolean {
-    return String(run.status).toLowerCase() === 'paused';
-  }
-
-  canRebuild(run: ExecutionRun): boolean {
     return String(run.status).toLowerCase() === 'paused';
   }
 

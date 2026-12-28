@@ -1,6 +1,7 @@
 import { Injectable, signal } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { environment } from '../../environments/environment';
+import { backgroundRequest } from './loading.service';
 
 export interface AppNotification {
   id: string;
@@ -25,11 +26,11 @@ export class NotificationService {
   
   private readonly apiUrl = `${environment.apiUrl}/notifications`;
 
-  load(days: number = 30) {
+  load(days = 30, background = false) {
     this.loading.set(true);
-    this.http.get<any[]>(`${this.apiUrl}?days=${days}`).subscribe({
+    this.http.get<any[]>(`${this.apiUrl}?days=${days}`, { context: backgroundRequest(background) }).subscribe({
       next: (data) => {
-        console.log('Database Notifications Fetched:', data);
+        this.loading.set(false);
         if (!Array.isArray(data)) return;
         
         const mapped = data.map(n => ({

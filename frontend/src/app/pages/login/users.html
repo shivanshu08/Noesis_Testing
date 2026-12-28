@@ -220,19 +220,19 @@
         <small class="text-muted mt-1 block">Determines platform permissions.</small>
       </div>
 
-      <div class="form-field full">
-        <label>Application Access</label>
+      <fieldset class="form-field full application-access" [disabled]="saving()">
+        <legend>Application Access</legend>
         <div class="platform-access-grid">
           @for (platform of platforms; track platform.id) {
-            <label class="platform-access-option" [class.selected]="hasPlatform(platform.id)">
-              <p-checkbox [binary]="true" [ngModel]="hasPlatform(platform.id)" (ngModelChange)="togglePlatform(platform.id, $event)"></p-checkbox>
-              <i [class]="'pi ' + platform.icon"></i>
+            <label class="platform-access-option" [class.selected]="hasPlatform(platform.id)" [attr.for]="'access-' + platform.id">
+              <p-checkbox [inputId]="'access-' + platform.id" [binary]="true" [ngModel]="hasPlatform(platform.id)" (ngModelChange)="togglePlatform(platform.id, $event)" />
+              <i [class]="'pi ' + platform.icon" aria-hidden="true"></i>
               <span>{{platform.label}}</span>
             </label>
           }
         </div>
-        <small class="text-muted mt-1 block">Users can sign in only to selected applications.</small>
-      </div>
+        <small class="text-muted mt-1 block">Select the applications this user can open from My Apps.</small>
+      </fieldset>
       @if (!isEdit) {
         <div class="form-field">
           <label>Initial Password</label>
@@ -258,10 +258,8 @@
   <ng-template pTemplate="footer">
     <div class="dialog-footer p-3">
         <p-button label="Cancel" icon="pi pi-times" [text]="true" severity="secondary" (onClick)="userDialog = false"></p-button>
-        <p-button label="Confirm & Save" icon="pi pi-check" severity="primary" (onClick)="saveUser()" class="save-btn"></p-button>
+        <p-button label="Confirm & Save" icon="pi pi-check" severity="primary" [loading]="saving()" (onClick)="saveUser()" class="save-btn"></p-button>
     </div>
   </ng-template>
 </p-dialog>
-
-<app-alert-overlay [showConfirm]="false" [showToast]="false" />
 

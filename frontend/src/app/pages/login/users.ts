@@ -17,15 +17,16 @@ import { InputGroupAddonModule } from 'primeng/inputgroupaddon';
 import { MessageService } from 'primeng/api';
 import { FileUploadModule } from 'primeng/fileupload';
 import { TooltipModule } from 'primeng/tooltip';
-import { AlertOverlayComponent } from '../../components/alert-overlay/alert-overlay';
 import { AlertOverlayService } from '../../services/alert-overlay.service';
 import { AuthService } from '../../services/auth.service';
 import { environment } from '../../../environments/environment';
+import { PlatformId } from '../../models/interfaces';
+import { finalize } from 'rxjs';
 
 @Component({
   selector: 'app-users',
   standalone: true,
-  imports: [CommonModule, FormsModule, TableModule, CardModule, ButtonModule, DialogModule, InputTextModule, PasswordModule, SelectModule, TagModule, CheckboxModule, AvatarModule, InputGroupModule, InputGroupAddonModule, FileUploadModule, TooltipModule, AlertOverlayComponent],
+  imports: [CommonModule, FormsModule, TableModule, CardModule, ButtonModule, DialogModule, InputTextModule, PasswordModule, SelectModule, TagModule, CheckboxModule, AvatarModule, InputGroupModule, InputGroupAddonModule, FileUploadModule, TooltipModule],
   templateUrl: './users.html',
   styleUrls: ['./users.scss']
 })
@@ -33,6 +34,7 @@ export class Users implements OnInit {
   private readonly apiUrl = `${environment.apiUrl}/users`;
   users = signal<any[]>([]);
   loading = signal(true);
+  saving = signal(false);
   userDialog = false;
   userForm: any = {};
   isEdit = false;
@@ -44,7 +46,7 @@ export class Users implements OnInit {
   activeCount = signal(0);
   lockedCount = signal(0);
 
-  platforms = [
+  readonly platforms: { id: PlatformId; label: string; icon: string }[] = [
     { id: 'test-automation', label: 'Test Automation', icon: 'pi-bolt' },
     { id: 'csd-studio', label: 'CSD Studio', icon: 'pi-file-edit' },
     { id: 'tenant-provisioning', label: 'Tenant Provisioning', icon: 'pi-building' }
@@ -84,7 +86,7 @@ export class Users implements OnInit {
           run_count: user.run_count ?? user.runCount ?? 0,
           suites_created: user.suites_created ?? user.suitesCreated ?? 0,
           scripts_registered: user.scripts_registered ?? user.scriptsRegistered ?? 0,
-          platformAccess: user.platform_access ?? user.platformAccess ?? ['test-automation']
+          platformAccess: user.platformAccess ?? user.platform_access ?? []
         }));
         this.users.set(users);
         
@@ -105,13 +107,13 @@ export class Users implements OnInit {
   }
 
   openNew() {
-    this.userForm = { role: 'tester', isActive: true, avatarUrl: '', platformAccess: ['test-automation'] };
+    this.userForm = { role: 'tester', isActive: true, avatarUrl: '', platformAccess: [] };
     this.isEdit = false;
     this.userDialog = true;
   }
 
   editUser(user: any) {
-    this.userForm = { ...user, fullName: user.full_name, isActive: user.is_active, avatarUrl: user.avatar_url };
+    this.userForm = { ...user, fullName: user.full_name, isActive: user.is_active, avatarUrl: user.avatar_url, platformAccess: [...user.platformAccess] };
     this.isEdit = true;
     this.userDialog = true;
   }
@@ -150,21 +152,23 @@ export class Users implements OnInit {
     if (event.options && event.options.clear) event.options.clear();
   }
 
-  hasPlatform(id: string): boolean { return (this.userForm.platformAccess || []).includes(id); }
+  hasPlatform(id: PlatformId): boolean { return (this.userForm.platformAccess || []).includes(id); }
 
-  togglePlatform(id: string, enabled: boolean) {
-    const current: string[] = this.userForm.platformAccess || [];
+  togglePlatform(id: PlatformId, enabled: boolean) {
+    const current: PlatformId[] = this.userForm.platformAccess || [];
     this.userForm.platformAccess = enabled ? [...new Set([...current, id])] : current.filter(value => value !== id);
   }
 
   platformLabel(id: string): string { return this.platforms.find(platform => platform.id === id)?.label || id; }
   saveUser() {
+    if (this.saving()) return;
+    this.saving.set(true);
     const headers = this.getHeaders();
     const request = this.isEdit 
       ? this.http.put(`${this.apiUrl}/${this.userForm.id}`, this.userForm, { headers })
       : this.http.post(this.apiUrl, this.userForm, { headers });
 
-    request.subscribe({
+    request.pipe(finalize(() => this.saving.set(false))).subscribe({
       next: () => {
         this.messageService.add({ severity: 'success', summary: 'Successful', detail: `User ${this.isEdit ? 'Updated' : 'Created'}` });
         this.userDialog = false;

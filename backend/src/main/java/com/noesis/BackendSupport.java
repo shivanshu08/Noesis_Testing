@@ -190,7 +190,35 @@ class BackendSupport {
 
   protected void ensurePlatformAccess() {
     try { db.update("ALTER TABLE users ADD COLUMN IF NOT EXISTS platform_access TEXT[] NOT NULL DEFAULT ARRAY['test-automation']::TEXT[]"); } catch (Exception ignored) {}
-    try { db.update("UPDATE users SET platform_access = ARRAY['test-automation','csd-studio','tenant-provisioning']::TEXT[] WHERE role = 'admin' AND platform_access = ARRAY['test-automation']::TEXT[]"); } catch (Exception ignored) {}
+    try { db.update("""
+      CREATE TABLE IF NOT EXISTS platform_entitlements (
+        id SERIAL PRIMARY KEY, user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        platform_id VARCHAR(50) NOT NULL, platform_role VARCHAR(30) NOT NULL DEFAULT 'viewer',
+        environments TEXT[] NOT NULL DEFAULT ARRAY['development','uat'], expires_at TIMESTAMP,
+        granted_by INT REFERENCES users(id) ON DELETE SET NULL, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(user_id, platform_id)
+      )
+      """); } catch (Exception ignored) {}
+  }
+
+  protected static final Set<String> PLATFORM_IDS = Set.of("test-automation", "csd-studio", "tenant-provisioning");
+  protected static final String EFFECTIVE_PLATFORM_ACCESS = """
+      ARRAY(SELECT unnest(u.platform_access)
+        UNION
+        SELECT e.platform_id FROM platform_entitlements e
+        WHERE e.user_id=u.id AND (e.expires_at IS NULL OR e.expires_at>NOW())
+        ORDER BY 1)
+      """;
+
+  protected boolean hasPlatformAccess(int userId, String platform, String environment) throws SQLException {
+    if (!PLATFORM_IDS.contains(platform)) return false;
+    var access = db.one("""
+        SELECT (?=ANY(u.platform_access) OR EXISTS(
+          SELECT 1 FROM platform_entitlements e WHERE e.user_id=u.id AND e.platform_id=?
+            AND (?='' OR ?=ANY(e.environments)) AND (e.expires_at IS NULL OR e.expires_at>NOW())
+        )) AS allowed FROM users u WHERE u.id=? AND u.is_active
+        """, platform, platform, environment, environment, userId);
+    return access != null && Boolean.TRUE.equals(access.get("allowed"));
   }
   protected Auth auth(HttpExchange ex) throws IOException, SQLException {
     String header = ex.getRequestHeaders().getFirst("Authorization");
@@ -209,7 +237,7 @@ class BackendSupport {
         send(ex, 423, error("This account is locked. Please contact an administrator to unlock it."));
         return null;
       }
-      return new Auth(intValue(user.get("id"), 0), str(user.get("role")), str(user.get("username")));
+      return new Auth(intValue(user.get("id"), 0), str(user.get("role")), str(user.get("username")), decoded.platform, decoded.environment);
     } catch (Exception e) {
       send(ex, 401, error("Invalid token."));
       return null;
@@ -393,32 +421,12 @@ class BackendSupport {
     return out;
   }
   protected Path resolveScriptPath(Object filePath) {
-    String value = str(filePath);
-    if (value.isBlank()) return automationWorkspace();
-    Path p = Path.of(value);
-    if (p.isAbsolute()) return p;
-    Path workspace = automationWorkspace();
-    List<Path> candidates = List.of(
-        workspace.resolve(p),
-        workspace.resolve("src").resolve("test").resolve("java").resolve(p),
-        workspace.resolve("src").resolve("main").resolve("java").resolve(p),
-        Path.of(env.value("ST_AUTOMATION_IMPORT_PATH", "automation-scripts")).resolve(p));
-    for (Path candidate : candidates) if (Files.exists(candidate)) return candidate;
-    Path byName = findFileByName(workspace, p.getFileName().toString());
-    return byName == null ? candidates.get(0) : byName;
+    return PlaywrightCatalog.scenarioPath(automationWorkspace(), str(filePath));
   }
 
   protected Path automationWorkspace() {
-    if (env.value("ST_AUTOMATION_SOURCE", "git").equalsIgnoreCase("git")) {
-      Path cache = Path.of(env.value("ST_AUTOMATION_GIT_CACHE_PATH", env.value("ST_AUTOMATION_PATH", "automation-scripts")));
-      if (Files.exists(cache)) return cache;
-      Path local = Path.of(env.value("ST_AUTOMATION_PATH", "automation-scripts"));
-      if (Files.exists(local)) return local;
-      return cache;
-    }
-    return Path.of(env.value("ST_AUTOMATION_PATH", "automation-scripts"));
+    return Path.of(env.value("PLAYWRIGHT_AUTOMATION_PATH", "D:/noesis-automation-playwright")).toAbsolutePath().normalize();
   }
-
   protected Path resolveImportPath(Path workspace, String importName) {
     if (importName == null || importName.isBlank() || importName.endsWith(".*")) return null;
     Path relative = Path.of(importName.replace('.', File.separatorChar) + ".java");
@@ -540,11 +548,11 @@ class BackendSupport {
     final int userId;
     final String role;
     final String username;
+    final String platform;
+    final String environment;
 
-    Auth(int userId, String role, String username) {
-      this.userId = userId;
-      this.role = role;
-      this.username = username;
+    Auth(int userId, String role, String username, String platform, String environment) {
+      this.userId = userId; this.role = role; this.username = username; this.platform = platform; this.environment = environment;
     }
   }
 
@@ -718,22 +726,22 @@ class BackendSupport {
       this.secret = secret.getBytes(StandardCharsets.UTF_8);
       this.ttlSeconds = parseTtl(expiresIn);
     }
-    String create(int userId, String role) {
+    String create(int userId, String role) { return create(userId, role, "", "uat"); }
+    String create(int userId, String role, String platform, String environment) {
       try {
         String header = b64(jsonStatic(Map.of("alg", "HS256", "typ", "JWT")).getBytes(StandardCharsets.UTF_8));
         long exp = Instant.now().getEpochSecond() + ttlSeconds;
-        String payload = b64(jsonStatic(Map.of("userId", userId, "role", role, "exp", exp)).getBytes(StandardCharsets.UTF_8));
+        Map<String,Object> claims = new LinkedHashMap<>(); claims.put("userId",userId); claims.put("role",role); claims.put("platform",platform == null ? "" : platform); claims.put("environment",environment == null ? "uat" : environment); claims.put("exp",exp);
+        String payload = b64(jsonStatic(claims).getBytes(StandardCharsets.UTF_8));
         return header + "." + payload + "." + sign(header + "." + payload);
-      } catch (Exception e) {
-        throw new RuntimeException(e);
-      }
+      } catch (Exception e) { throw new RuntimeException(e); }
     }
     Auth verify(String token) throws Exception {
       String[] parts = token.split("\\.");
       if (parts.length != 3 || !MessageDigest.isEqual(parts[2].getBytes(StandardCharsets.UTF_8), sign(parts[0] + "." + parts[1]).getBytes(StandardCharsets.UTF_8))) throw new ApiException(401, "Invalid token.");
       Map<String, Object> payload = JSON.readValue(Base64.getUrlDecoder().decode(parts[1]), MAP);
       if (longValue(payload.get("exp")) < Instant.now().getEpochSecond()) throw new ApiException(401, "Invalid token.");
-      return new Auth(((Number) payload.get("userId")).intValue(), String.valueOf(payload.get("role")), null);
+      return new Auth(((Number) payload.get("userId")).intValue(), String.valueOf(payload.get("role")), null, String.valueOf(payload.getOrDefault("platform", "")), String.valueOf(payload.getOrDefault("environment", "uat")));
     }
     String sign(String content) throws Exception {
       Mac mac = Mac.getInstance("HmacSHA256");

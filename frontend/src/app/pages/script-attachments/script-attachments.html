@@ -66,9 +66,6 @@
           }
         </div>
 
-        @if (attachmentStatusMessage()) {
-          <p class="attachment-status">{{ attachmentStatusMessage() }}</p>
-        }
       }
     </p-card>
   } @else {
@@ -76,9 +73,7 @@
       <i class="pi pi-paperclip"></i>
       <h3>Attachments not available</h3>
       <p>The selected script could not be loaded or no longer exists.</p>
-      @if (loadError()) {
-        <p class="error-detail">{{ loadError() }}</p>
-      }
+
       <a pButton [routerLink]="['/scripts', scriptId, 'configuration']" label="Back to Configuration" icon="pi pi-arrow-left"></a>
     </div>
   }

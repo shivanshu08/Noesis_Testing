@@ -3,8 +3,9 @@ import { HttpClient } from '@angular/common/http';
 import { Router } from '@angular/router';
 import { Observable, tap, catchError, throwError } from 'rxjs';
 import { environment } from '../../environments/environment';
-import { User, LoginRequest, LoginResponse } from '../models/interfaces';
+import { User, LoginRequest, LoginResponse, PlatformId } from '../models/interfaces';
 import { SessionService } from './session.service';
+import { backgroundRequest } from './loading.service';
 
 @Injectable({ providedIn: 'root' })
 export class AuthService {
@@ -61,6 +62,18 @@ export class AuthService {
     );
   }
 
+  applyContextToken(token: string): void {
+    localStorage.setItem(this.tokenKey, token);
+    this.scheduleSessionExpiry();
+  }
+
+  updateApplicationAccess(platformAccess: PlatformId[]): void {
+    const user = this.currentUser();
+    if (!user) return;
+    const updated = {...user, platformAccess};
+    this.currentUser.set(updated);
+    localStorage.setItem(this.userKey, JSON.stringify(updated));
+  }
   logout(): void {
     this.suppressSessionErrorsUntil = Date.now() + 5000;
     this.clearLocalSession();
@@ -70,7 +83,7 @@ export class AuthService {
   }
 
   renewSession(): Observable<{ token: string }> {
-    return this.http.post<{ token: string }>(`${this.apiUrl}/renew`, {}).pipe(
+    return this.http.post<{ token: string }>(`${this.apiUrl}/renew`, {}, { context: backgroundRequest() }).pipe(
       tap(response => {
         localStorage.setItem(this.tokenKey, response.token);
         this.scheduleSessionExpiry();
@@ -126,6 +139,9 @@ export class AuthService {
     return token;
   }
 
+  setupMfa(): Observable<{secret:string;otpauthUri:string}> { return this.http.post<{secret:string;otpauthUri:string}>(`${this.apiUrl}/mfa/setup`, {}); }
+  enableMfa(code:string): Observable<any> { return this.http.post(`${this.apiUrl}/mfa/enable`, {code}); }
+  disableMfa(password:string): Observable<any> { return this.http.post(`${this.apiUrl}/mfa/disable`, {password}); }
   changePassword(currentPassword: string, newPassword: string): Observable<any> {
     return this.http.put(`${this.apiUrl}/change-password`, { currentPassword, newPassword });
   }

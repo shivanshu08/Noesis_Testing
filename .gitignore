@@ -17,3 +17,5 @@ frontend/out-tsc/
 
 # Local Netlify folder
 .netlify
+
+.noesis-playwright-reports/

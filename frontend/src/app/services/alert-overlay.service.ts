@@ -1,4 +1,5 @@
-import { Injectable, signal } from '@angular/core';
+import { inject, Injectable, signal } from '@angular/core';
+import { MessageService } from 'primeng/api';
 
 export type AlertSeverity = 'info' | 'success' | 'warn' | 'danger';
 export type AlertButtonSeverity = 'secondary' | 'success' | 'info' | 'warn' | 'danger' | 'help' | 'contrast';
@@ -35,22 +36,19 @@ interface ActiveAlert extends Required<Pick<AlertRequest, 'closeOnEscape'>> {
 
 @Injectable({ providedIn: 'root' })
 export class AlertOverlayService {
+  private readonly messages = inject(MessageService);
   readonly current = signal<ActiveAlert | null>(null);
 
   alert(options: Omit<AlertRequest<'ok'>, 'buttons'> | string): Promise<void> {
     const request = typeof options === 'string' ? { message: options } : options;
 
-    return this.open<'ok'>({
-      title: request.title ?? 'Alert',
-      message: request.message,
-      detail: request.detail,
+    this.messages.add({
+      summary: request.title ?? 'Notice',
+      detail: [request.message, request.detail].filter(Boolean).join('\n'),
       icon: request.icon,
-      severity: request.severity ?? 'info',
-      closeOnEscape: request.closeOnEscape,
-      buttons: [
-        { label: 'OK', value: 'ok', icon: 'pi pi-check', autofocus: true },
-      ],
-    }).then(() => undefined);
+      severity: request.severity === 'danger' ? 'error' : request.severity ?? 'info',
+    });
+    return Promise.resolve();
   }
 
   confirm(options: Omit<AlertRequest<boolean>, 'buttons'> & {

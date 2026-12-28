@@ -128,7 +128,13 @@ CREATE TABLE IF NOT EXISTS script_dependencies (
 );
 
 CREATE INDEX IF NOT EXISTS idx_script_dependencies_script ON script_dependencies(script_id);
-CREATE INDEX IF NOT EXISTS idx_script_dependencies_depends_on ON script_dependencies(depends_on_script_id);
+DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema()
+        AND table_name='script_dependencies' AND column_name='depends_on_script_id') THEN
+        ALTER TABLE script_dependencies RENAME COLUMN depends_on_script_id TO dependency_script_id;
+    END IF;
+END $$;
+CREATE INDEX IF NOT EXISTS idx_script_dependencies_depends_on ON script_dependencies(dependency_script_id);
 
 -- ============================================================
 -- Script Configuration Resource Snapshot
@@ -227,6 +233,8 @@ CREATE TABLE IF NOT EXISTS execution_runs (
     completed_at TIMESTAMP DEFAULT NULL,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE INDEX IF NOT EXISTS idx_execution_runs_suite_latest ON execution_runs(suite_id, id DESC);
 
 CREATE INDEX IF NOT EXISTS idx_runs_status ON execution_runs(status);
 CREATE INDEX IF NOT EXISTS idx_runs_triggered_by ON execution_runs(triggered_by);
@@ -369,10 +377,7 @@ CREATE INDEX IF NOT EXISTS idx_script_assignments_assigned_by ON script_assignme
 -- Seed Data
 -- ============================================================
 
--- Default admin user (password: admin123 - change immediately after first login)
-INSERT INTO users (username, email, password_hash, full_name, role) 
-SELECT 'admin', 'admin@noesis.com', '$2a$12$PoEPovB7JXTLk4C8XVks5u7.ub6cYLt8eEi4rIwVvVwAWCrS.3Ife', 'System Admin', 'admin'
-WHERE NOT EXISTS (SELECT 1 FROM users WHERE username = 'admin');
+-- An empty installation provisions its administrator from NOESIS_MASTER_PASSWORD at startup.
 
 -- Script Categories
 INSERT INTO script_categories (name, description, icon, color, sort_order) 
@@ -391,11 +396,50 @@ WHERE NOT EXISTS (SELECT 1 FROM script_categories sc WHERE sc.name = t.name);
 -- Register all discovered ST Scripts (inserted via init script)
 -- (See backend/src/database/init.ts for seed data)
 
--- Default Test Suites
-INSERT INTO test_suites (name, description, created_by) 
-SELECT * FROM (VALUES
-  ('Full Regression Suite', 'Complete regression suite with Configuration, Manual, and Feature tests', 1),
-  ('Sanity Suite', 'Quick sanity checks for build verification', 1),
-  ('Configuration Suite', 'All configuration screen tests', 1)
-) AS t(name, description, created_by)
-WHERE NOT EXISTS (SELECT 1 FROM test_suites ts WHERE ts.name = t.name);
+-- ============================================================
+-- Gateway governance, operations, access, and audit
+-- ============================================================
+ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_enabled BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_secret VARCHAR(64);
+
+CREATE TABLE IF NOT EXISTS gateway_platforms (
+  id VARCHAR(50) PRIMARY KEY, name VARCHAR(100) NOT NULL, description TEXT,
+  status VARCHAR(20) NOT NULL DEFAULT 'operational', maintenance_message TEXT,
+  expected_restore_at TIMESTAMP, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS gateway_preferences (
+  user_id INT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  favorites TEXT[] NOT NULL DEFAULT '{}', active_environment VARCHAR(30) NOT NULL DEFAULT 'uat',
+  recent_platform VARCHAR(50), updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS platform_entitlements (
+  id SERIAL PRIMARY KEY, user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  platform_id VARCHAR(50) NOT NULL, platform_role VARCHAR(30) NOT NULL DEFAULT 'viewer',
+  environments TEXT[] NOT NULL DEFAULT ARRAY['development','uat'], expires_at TIMESTAMP,
+  granted_by INT REFERENCES users(id) ON DELETE SET NULL, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(user_id,platform_id)
+);
+CREATE TABLE IF NOT EXISTS gateway_access_requests (
+  id SERIAL PRIMARY KEY, user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  platform_id VARCHAR(50) NOT NULL, requested_role VARCHAR(30) NOT NULL DEFAULT 'viewer',
+  environments TEXT[] NOT NULL DEFAULT ARRAY['uat'], justification TEXT NOT NULL,
+  temporary_until TIMESTAMP, status VARCHAR(20) NOT NULL DEFAULT 'pending',
+  reviewed_by INT REFERENCES users(id) ON DELETE SET NULL, review_note TEXT,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, reviewed_at TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS gateway_announcements (
+  id SERIAL PRIMARY KEY, title VARCHAR(200) NOT NULL, message TEXT NOT NULL,
+  severity VARCHAR(20) NOT NULL DEFAULT 'info', platform_id VARCHAR(50), role_target VARCHAR(30),
+  starts_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, ends_at TIMESTAMP, is_active BOOLEAN DEFAULT TRUE,
+  created_by INT REFERENCES users(id) ON DELETE SET NULL, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS gateway_audit (
+  id BIGSERIAL PRIMARY KEY, user_id INT REFERENCES users(id) ON DELETE SET NULL,
+  action VARCHAR(100) NOT NULL, platform_id VARCHAR(50), environment VARCHAR(30),
+  details JSONB DEFAULT '{}'::jsonb, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS gateway_access_templates (
+  id SERIAL PRIMARY KEY, name VARCHAR(100) UNIQUE NOT NULL, description TEXT,
+  entitlements JSONB NOT NULL DEFAULT '[]'::jsonb, created_by INT REFERENCES users(id) ON DELETE SET NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);

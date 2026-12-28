@@ -29,6 +29,12 @@ class ExecutionFeature extends SuiteManagementFeature {
     edit(auth);
     Map<String, Object> b = body(ex);
     List<Integer> ids = intList(b.get("scriptIds"));
+    int suiteId = intValue(b.get("suiteId"), 0);
+    if (suiteId > 0) {
+      requireSuiteAccess(auth, suiteId, "This suite contains scenarios not assigned to you.");
+      if (!ids.equals(suiteScriptIds(suiteId)))
+        throw new ApiException(409, "The saved suite has changed. Open it again from Test Suites to use its latest order.");
+    }
     if (ids.isEmpty()) throw new ApiException(400, "At least one script ID is required.");
     if ("tester".equals(auth.role) && !hasAssignedScripts(auth.userId, ids)) {
       throw new ApiException(403, "Access denied: One or more scripts are not assigned to you.");
@@ -39,18 +45,13 @@ class ExecutionFeature extends SuiteManagementFeature {
     List<Map<String, Object>> scripts = scriptsForExecution(plan.orderedScriptIds);
     if (scripts.isEmpty()) throw new ApiException(400, "No valid active scripts found.");
     String runName = str(b.get("suiteName")).isBlank() ? "Run " + Instant.now().toString().replace('T', ' ').substring(0, 19) : str(b.get("suiteName"));
-    String xml = buildTestNgXml(runName, scripts);
-    Map<String, Object> created = db.one("INSERT INTO execution_runs (run_name, run_type, status, total_scripts, environment, config_xml, triggered_by, started_at) VALUES (?, ?::run_type, 'running'::run_status, ?, ?, ?, ?, NOW()) RETURNING id",
-        runName, scripts.size() == 1 ? "single" : "custom", scripts.size(), b.getOrDefault("environment", "local"), xml, auth.userId);
-    int runId = intValue(created.get("id"), 0);
-    for (Map<String, Object> script : scripts) db.update("INSERT INTO execution_results (run_id, script_id, status) VALUES (?, ?, 'queued'::result_status)", runId, script.get("id"));
-    db.update("UPDATE users SET run_count = COALESCE(run_count, 0) + 1 WHERE id = ?", auth.userId);
-    startExecution(runId, runName, xml, scripts);
+    if ("tester".equals(auth.role) && !hasAssignedScripts(auth.userId,plan.orderedScriptIds)) throw new ApiException(403,"A dependency is not assigned to you.");
+    int runId=startPlaywrightRun(runName,scripts,b,auth.userId);
     send(ex, 201, Map.of("runId", runId, "message", "Execution started.", "totalScripts", scripts.size(), "resolvedScriptIds", plan.orderedScriptIds, "autoIncludedDependencyIds", plan.autoIncludedDependencyIds));
   }
 
   protected List<Map<String, Object>> scriptsForExecution(List<Integer> orderedIds) throws SQLException {
-    List<Map<String, Object>> rows = db.rows("SELECT id, name, class_name, method_name FROM scripts WHERE is_active = TRUE AND id IN (" + placeholders(orderedIds.size()) + ")", orderedIds.toArray());
+    List<Map<String, Object>> rows = db.rows("SELECT id, name, file_path FROM scripts WHERE is_active = TRUE AND id IN (" + placeholders(orderedIds.size()) + ")", orderedIds.toArray());
     Map<Integer, Map<String, Object>> byId = new LinkedHashMap<>();
     for (Map<String, Object> row : rows) byId.put(intValue(row.get("id"), 0), row);
     List<Map<String, Object>> ordered = new ArrayList<>();
@@ -61,172 +62,33 @@ class ExecutionFeature extends SuiteManagementFeature {
     return ordered;
   }
 
-  protected void stopRun(HttpExchange ex, Auth auth, int id) throws IOException, SQLException {
+  private void controlRun(HttpExchange ex, Auth auth, int id, String operation) throws IOException, SQLException {
     edit(auth);
-    Process p = activeProcesses.remove(id);
-    if (p != null) terminateProcessTree(p, 5000);
-    Map<String, Object> run = db.one("SELECT id, run_metadata FROM execution_runs WHERE id = ?", id);
-    if (run != null) {
-      Map<String, Object> runForMetadata = new LinkedHashMap<>();
-      runForMetadata.put("id", id);
-      runForMetadata.put("runMetadata", run.get("runMetadata"));
-      Map<String, Object> metadata = enrichRunMetadata(runForMetadata);
-      Path workspace = Path.of(str(metadata.get("workspacePath")));
-      Files.deleteIfExists(pauseSignalPath(workspace, id));
+    if("tester".equals(auth.role)) {
+      List<Integer> scripts=db.rows("SELECT script_id FROM execution_results WHERE run_id=?",id).stream()
+          .map(r->intValue(r.get("scriptId"),0)).toList();
+      if(scripts.isEmpty()||!hasAssignedScripts(auth.userId,scripts)) throw new ApiException(403,"Run includes unassigned scenarios.");
     }
-    db.update("UPDATE execution_runs SET status = 'stopped'::run_status, completed_at = NOW() WHERE id = ?", id);
-    db.update("UPDATE execution_results SET status = 'skipped'::result_status WHERE run_id = ? AND status IN ('queued','running','paused')", id);
-    send(ex, 200, message("Execution stopped."));
-  }
-
-  protected void pauseRun(HttpExchange ex, Auth auth, int id) throws IOException, SQLException {
-    edit(auth);
-    Map<String, Object> run = db.one("SELECT id, status, run_metadata FROM execution_runs WHERE id = ?", id);
-    if (run == null) throw new ApiException(404, "Run not found.");
-    String status = str(run.get("status")).toLowerCase(Locale.ROOT);
-    if (!Set.of("queued", "running").contains(status)) throw new ApiException(400, "Only queued or running executions can be paused.");
-
-    Map<String, Object> runForMetadata = new LinkedHashMap<>();
-    runForMetadata.put("id", id);
-    runForMetadata.put("runMetadata", run.get("runMetadata"));
-    Map<String, Object> metadata = enrichRunMetadata(runForMetadata);
-    Path workspace = Path.of(str(metadata.get("workspacePath")));
-    Path signalFile = pauseSignalPath(workspace, id);
-    Files.createDirectories(workspace);
-    Files.writeString(signalFile, Instant.now().toString());
-    Process p = activeProcesses.remove(id);
-
-    db.update("""
-        UPDATE execution_runs
-        SET status = 'paused'::run_status,
-            run_metadata = COALESCE(run_metadata, '{}'::jsonb) || ?::jsonb
-        WHERE id = ?
-        """, json(Map.of(
-            "pausedAt", Instant.now().toString(),
-            "pausedBy", auth.username,
-            "pauseMode", p == null ? "file-signal" : "terminated-surefire-process",
-            "resumeNote", "Resume starts a fresh Maven/TestNG process in the same workspace so rebuilt Java/config changes are used.")), id);
-    db.update("UPDATE execution_results SET status = 'paused'::result_status WHERE run_id = ? AND status IN ('queued','running')", id);
-    if (p != null) terminateProcessTree(p, 5000);
-    logExecution(id, "WARN", "Execution paused by " + auth.username + ". Active Maven/Surefire process was stopped; edit or rebuild the workspace, then resume.");
-    send(ex, 200, Map.of("message", "Execution paused. The active Surefire process has been stopped.", "workspacePath", workspace.toString()));
-  }
-
-  protected void resumeRun(HttpExchange ex, Auth auth, int id) throws IOException, SQLException {
-    edit(auth);
-    Map<String, Object> run = db.one("SELECT id, status, run_metadata FROM execution_runs WHERE id = ?", id);
-    if (run == null) throw new ApiException(404, "Run not found.");
-    String status = str(run.get("status")).toLowerCase(Locale.ROOT);
-    if (!"paused".equals(status)) throw new ApiException(400, "Only paused executions can be resumed.");
-
-    Map<String, Object> runForMetadata = new LinkedHashMap<>();
-    runForMetadata.put("id", id);
-    runForMetadata.put("runMetadata", run.get("runMetadata"));
-    Map<String, Object> metadata = enrichRunMetadata(runForMetadata);
-    Path workspace = Path.of(str(metadata.get("workspacePath")));
-    Path signalFile = pauseSignalPath(workspace, id);
-    Files.deleteIfExists(signalFile);
-    String runName = str(run.get("runName"));
-    String configXml = str(run.get("configXml"));
-    if (runName.isBlank() || configXml.isBlank()) {
-      Map<String, Object> full = db.one("SELECT run_name, config_xml FROM execution_runs WHERE id = ?", id);
-      if (full != null) {
-        runName = str(full.get("runName"));
-        configXml = str(full.get("configXml"));
-      }
-    }
-    if (configXml.isBlank()) throw new ApiException(400, "Run configuration XML is missing; cannot resume this execution.");
-    if (!Files.exists(workspace.resolve("pom.xml"))) throw new ApiException(400, "Run workspace is missing pom.xml: " + workspace);
-    List<Map<String, Object>> scripts = scriptsForRun(id);
-    if (scripts.isEmpty()) throw new ApiException(400, "Run has no scripts to resume.");
-
-    db.update("""
-        UPDATE execution_runs
-        SET status = 'running'::run_status,
-            completed_at = NULL,
-            run_metadata = COALESCE(run_metadata, '{}'::jsonb) || ?::jsonb
-        WHERE id = ?
-        """, json(Map.of("resumedAt", Instant.now().toString(), "resumedBy", auth.username, "resumeMode", "file-signal")), id);
-    db.update("UPDATE execution_results SET status = 'running'::result_status, completed_at = NULL WHERE run_id = ? AND status = 'paused'::result_status", id);
-    logExecution(id, "INFO", "Execution resumed by " + auth.username + ". Starting a fresh Maven/TestNG process in the saved workspace.");
-    resumeExecution(id, runName, configXml, scripts, workspace);
-    send(ex, 202, message("Execution resumed. A fresh Maven/TestNG process is starting from the saved workspace."));
-  }
-
-  protected void rebuildRun(HttpExchange ex, Auth auth, int id) throws IOException, SQLException {
-    edit(auth);
-    Map<String, Object> run = db.one("SELECT id, status, run_metadata FROM execution_runs WHERE id = ?", id);
-    if (run == null) throw new ApiException(404, "Run not found.");
-    String status = str(run.get("status")).toLowerCase(Locale.ROOT);
-    if (!"paused".equals(status)) throw new ApiException(400, "Pause the execution before rebuilding its workspace.");
-    CompletableFuture.runAsync(() -> {
+    synchronized(playwrightControls) {
+      var run=playwrightControls.get(id);
+      if(run==null) throw new ApiException(409,"This run has no active Playwright process.");
+      String detail;
       try {
-        Map<String, Object> runForMetadata = new LinkedHashMap<>();
-        runForMetadata.put("id", id);
-        runForMetadata.put("runMetadata", run.get("runMetadata"));
-        Map<String, Object> metadata = enrichRunMetadata(runForMetadata);
-        Path workspace = Path.of(str(metadata.get("workspacePath")));
-        if (!Files.exists(workspace.resolve("pom.xml"))) throw new IOException("Workspace is missing pom.xml: " + workspace);
-        List<String> syncedFiles = syncCoreConfigurationToRunWorkspace(id, workspace);
-        if (!syncedFiles.isEmpty()) {
-          logExecution(id, "INFO", "Synced edited core configuration files into paused workspace: " + String.join(", ", syncedFiles));
-        }
-        List<String> command = mavenCommand();
-        command.add("-q");
-        command.add("-DskipTests");
-        command.add("test-compile");
-        logExecution(id, "INFO", "Rebuild started: " + String.join(" ", command));
-        runCommand(id, workspace, command.toArray(String[]::new));
-        db.update("UPDATE execution_runs SET run_metadata = COALESCE(run_metadata, '{}'::jsonb) || ?::jsonb WHERE id = ?",
-            json(Map.of("lastRebuildAt", Instant.now().toString(), "lastRebuildStatus", "success", "lastRebuildBy", auth.username)), id);
-        logExecution(id, "INFO", "Rebuild completed successfully. Resume will use the newly compiled test classes.");
-      } catch (Exception e) {
-        try {
-          db.update("UPDATE execution_runs SET run_metadata = COALESCE(run_metadata, '{}'::jsonb) || ?::jsonb WHERE id = ?",
-              json(Map.of("lastRebuildAt", Instant.now().toString(), "lastRebuildStatus", "failed", "lastRebuildError", e.getMessage())), id);
-          logExecution(id, "ERROR", "Rebuild failed: " + e.getMessage());
-        } catch (Exception ignored) {}
-      }
-    }, executionExecutor);
-    send(ex, 202, message("Rebuild started."));
-  }
-
-  protected List<String> syncCoreConfigurationToRunWorkspace(int runId, Path runWorkspace) throws IOException, SQLException {
-    List<Map<String, Object>> scripts = db.rows("""
-        SELECT s.*
-        FROM execution_results er
-        JOIN scripts s ON s.id = er.script_id
-        WHERE er.run_id = ?
-        ORDER BY er.id
-        """, runId);
-    Path sourceWorkspace = automationWorkspace().toAbsolutePath().normalize();
-    LinkedHashSet<String> synced = new LinkedHashSet<>();
-
-    for (Map<String, Object> script : scripts) {
-      Path scriptPath = resolveScriptPath(script.get("filePath"));
-      String source = Files.exists(scriptPath) && Files.isRegularFile(scriptPath) ? Files.readString(scriptPath) : "";
-      Map<String, List<Map<String, Object>>> resources = scriptResources(script, scriptPath, source);
-      List<Map<String, Object>> coreResources = new ArrayList<>();
-      coreResources.addAll(resources.getOrDefault("javaConfigs", List.of()));
-      coreResources.addAll(resources.getOrDefault("jsonFiles", List.of()));
-
-      for (Map<String, Object> resource : coreResources) {
-        if (!Boolean.TRUE.equals(resource.get("existsOnDisk"))) continue;
-        String rawPath = str(resource.get("resolvedPath"));
-        if (rawPath.isBlank()) continue;
-        Path sourcePath = Path.of(rawPath).toAbsolutePath().normalize();
-        if (!Files.isRegularFile(sourcePath)) continue;
-        if (!sourcePath.startsWith(sourceWorkspace)) continue;
-        Path targetPath = runWorkspace.resolve(sourceWorkspace.relativize(sourcePath)).normalize();
-        if (!targetPath.startsWith(runWorkspace.toAbsolutePath().normalize())) continue;
-        Files.createDirectories(targetPath.getParent());
-        Files.copy(sourcePath, targetPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
-        synced.add(sourcePath.getFileName().toString());
-      }
+        detail=switch(operation) {
+          case "stop" -> {run.stop();yield "Stopping the active execution.";}
+          case "pause" -> {run.pause();yield "Pause requested at the next top-level step.";}
+          case "resume" -> {run.resume();yield "Execution resumed from the pending step.";}
+          case "validate" -> {run.validateCurrent();yield "Pending YAML correction is valid.";}
+          default -> throw new IllegalArgumentException("Unknown control operation");
+        };
+      } catch(IllegalStateException|IllegalArgumentException e){throw new ApiException(409,e.getMessage());}
+      send(ex,200,message(detail));
     }
-
-    return new ArrayList<>(synced);
   }
+  protected void stopRun(HttpExchange ex,Auth auth,int id) throws IOException,SQLException {controlRun(ex,auth,id,"stop");}
+  protected void pauseRun(HttpExchange ex,Auth auth,int id) throws IOException,SQLException {controlRun(ex,auth,id,"pause");}
+  protected void resumeRun(HttpExchange ex,Auth auth,int id) throws IOException,SQLException {controlRun(ex,auth,id,"resume");}
+  protected void rebuildRun(HttpExchange ex,Auth auth,int id) throws IOException,SQLException {controlRun(ex,auth,id,"validate");}
 
   protected void runs(HttpExchange ex, Auth auth, Map<String, String> q) throws IOException, SQLException {
     reconcileAbandonedRunningRuns();
@@ -269,6 +131,7 @@ class ExecutionFeature extends SuiteManagementFeature {
     if (raw instanceof Map<?, ?> map) {
       for (Map.Entry<?, ?> entry : map.entrySet()) metadata.put(str(entry.getKey()), entry.getValue());
     }
+    if ("playwright".equals(metadata.get("engine"))) return metadata;
     putDefault(metadata, "executionSource", env.value("ST_AUTOMATION_SOURCE", "git"));
     putDefault(metadata, "gitRepoUrl", gitRepositoryUrl());
     putDefault(metadata, "gitRepoName", gitRepositoryName());
@@ -412,6 +275,10 @@ class ExecutionFeature extends SuiteManagementFeature {
   }
 
   protected void artifacts(HttpExchange ex, int runId) throws IOException, SQLException {
+    if(db.one("SELECT id FROM execution_runs WHERE id=? AND run_metadata->>'engine'='playwright'",runId)!=null) {
+      send(ex,200,db.rows("SELECT * FROM execution_artifacts WHERE run_id=? ORDER BY script_id,id",runId));
+      return;
+    }
     reconcileFinishedRunIfNeeded(runId);
     List<Map<String, Object>> rows = artifactRows(runId);
     List<Map<String, Object>> visible = visibleArtifacts(runId, rows);
@@ -424,7 +291,7 @@ class ExecutionFeature extends SuiteManagementFeature {
 
   protected void reconcileFinishedRunIfNeeded(int runId) {
     try {
-      Map<String, Object> run = db.one("SELECT run_name, status, total_scripts FROM execution_runs WHERE id = ?", runId);
+      Map<String, Object> run = db.one("SELECT run_name, status, total_scripts FROM execution_runs WHERE id = ? AND COALESCE(run_metadata->>'engine','') <> 'playwright'", runId);
       if (run == null || !"running".equalsIgnoreCase(str(run.get("status"))) || activeProcesses.containsKey(runId)) return;
 
       List<Map<String, Object>> logRows = db.rows("SELECT message FROM execution_logs WHERE run_id = ? ORDER BY timestamp ASC, id ASC", runId);
@@ -457,7 +324,7 @@ class ExecutionFeature extends SuiteManagementFeature {
       List<Map<String, Object>> rows = db.rows("""
           SELECT id, run_name, total_scripts
           FROM execution_runs
-          WHERE status = 'running'::run_status
+          WHERE status = 'running'::run_status AND COALESCE(run_metadata->>'engine','') <> 'playwright'
             AND (started_at IS NULL OR started_at <= NOW() - (? || ' minutes')::interval)
           ORDER BY started_at ASC NULLS FIRST
           LIMIT 100
@@ -609,6 +476,13 @@ class ExecutionFeature extends SuiteManagementFeature {
     Map<String, Object> b = body(ex);
     List<Integer> scriptIds = intList(b.get("scriptIds"));
     Integer suiteId = intValue(b.get("suiteId"), 0);
+    if (suiteId > 0) {
+      requireSuiteAccess(auth, suiteId, "This suite contains scenarios not assigned to you.");
+      List<Integer> savedIds = suiteScriptIds(suiteId);
+      if (savedIds.isEmpty()) throw new ApiException(400, "Choose a suite with runnable scenarios.");
+      if (!scriptIds.isEmpty() && !scriptIds.equals(savedIds))
+        throw new ApiException(409, "The selected scenarios do not match the saved suite.");
+    }
     if (str(b.get("name")).trim().isBlank()) throw new ApiException(400, "Schedule name is required.");
     if (str(b.get("cronExpression")).trim().isBlank() || nextRunAt(str(b.get("cronExpression")), false) == null) throw new ApiException(400, "Invalid cron expression.");
     if (scriptIds.isEmpty() && suiteId <= 0) throw new ApiException(400, "Either script IDs or a suite ID is required.");
@@ -619,8 +493,8 @@ class ExecutionFeature extends SuiteManagementFeature {
     }
     boolean oneTime = Boolean.TRUE.equals(b.getOrDefault("isOneTime", false));
     Object nextRunAt = nextRunAt(str(b.get("cronExpression")), oneTime);
-    Map<String, Object> created = db.one("INSERT INTO scheduled_runs (name, suite_id, script_ids, cron_expression, environment, description, is_one_time, next_run_at, created_by) VALUES (?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?) RETURNING *",
-        str(b.get("name")).trim(), suiteId > 0 ? suiteId : null, scriptIds.isEmpty() ? null : json(scriptIds), b.get("cronExpression"), b.getOrDefault("environment", "local"), b.get("description"), oneTime, nextRunAt, auth.userId);
+    Map<String, Object> created = db.one("INSERT INTO scheduled_runs (name, suite_id, script_ids, cron_expression, environment, description, is_one_time, next_run_at, created_by, playwright_options) VALUES (?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?, ?::jsonb) RETURNING *",
+        str(b.get("name")).trim(), suiteId > 0 ? suiteId : null, scriptIds.isEmpty() ? null : json(scriptIds), b.get("cronExpression"), b.getOrDefault("environment", "local"), b.get("description"), oneTime, nextRunAt, auth.userId, json(Map.of("mode",str(b.getOrDefault("mode","postExecution")), "target",str(b.get("target")), "headless",!Boolean.FALSE.equals(b.get("headless")), "continueOnFailure",Boolean.TRUE.equals(b.get("continueOnFailure")))));
     send(ex, 201, created);
   }
 
@@ -669,7 +543,12 @@ class ExecutionFeature extends SuiteManagementFeature {
           ORDER BY next_run_at ASC
           LIMIT 10
           """)) {
-        executeScheduledRun(schedule);
+        ensurePlaywrightCatalog();
+        try { executeScheduledRun(schedule); }
+        catch (ApiException invalid) {
+          db.update("UPDATE scheduled_runs SET is_active=FALSE, next_run_at=NULL WHERE id=?",schedule.get("id"));
+          db.update("INSERT INTO app_logs (severity,module,action,status,message) VALUES ('ERROR','scheduler','SCHEDULE_INVALID','FAILED',?)",invalid.getMessage());
+        }
       }
     } catch (Exception e) {
       try { db.update("INSERT INTO app_logs (severity, module, action, status, message) VALUES ('ERROR', 'scheduler', 'SCHEDULE_SCAN', 'FAILED', ?)", e.getMessage()); } catch (Exception ignored) {}
@@ -694,12 +573,22 @@ class ExecutionFeature extends SuiteManagementFeature {
     }
     List<Map<String, Object>> scripts = scriptsForExecution(plan.orderedScriptIds);
     String runName = "[Scheduled] " + str(schedule.get("name")) + " - " + Instant.now().toString().replace('T', ' ').substring(0, 19);
-    String xml = buildTestNgXml(runName, scripts);
-    int userId = intValue(schedule.get("createdBy"), 1);
-    Map<String, Object> created = db.one("INSERT INTO execution_runs (run_name, run_type, status, total_scripts, environment, config_xml, triggered_by, started_at) VALUES (?, ?::run_type, 'running'::run_status, ?, ?, ?, ?, NOW()) RETURNING id",
-        runName, scripts.size() == 1 ? "single" : "custom", scripts.size(), schedule.getOrDefault("environment", "local"), xml, userId);
-    int runId = intValue(created.get("id"), 0);
-    for (Map<String, Object> script : scripts) db.update("INSERT INTO execution_results (run_id, script_id, status) VALUES (?, ?, 'queued'::result_status)", runId, script.get("id"));
+    int userId = intValue(schedule.get("createdBy"),0);
+    var owner=db.one("select role,is_active from users where id=?",userId);
+    if(owner==null||!Boolean.TRUE.equals(owner.get("isActive"))
+        || !hasPlatformAccess(userId, "test-automation", "")
+        || !("admin".equals(owner.get("role"))||"tester".equals(owner.get("role"))&&hasAssignedScripts(userId,plan.orderedScriptIds))) {
+      db.update("update scheduled_runs set is_active=false,next_run_at=null where id=?",scheduleId);
+      return;
+    }
+    int runId;
+    synchronized(playwrightControls) {
+      if(!playwrightControls.isEmpty()) return;
+      var request = new LinkedHashMap<>(schedule);
+      if (schedule.get("playwrightOptions") instanceof Map<?,?> options)
+        options.forEach((key,value)->request.put(str(key),value));
+      runId=startPlaywrightRun(runName,scripts,request,userId);
+    }
     if (Boolean.TRUE.equals(schedule.get("isOneTime"))) {
       db.update("UPDATE scheduled_runs SET last_run_at = NOW(), next_run_at = NULL, is_active = FALSE WHERE id = ?", scheduleId);
     } else {
@@ -707,7 +596,6 @@ class ExecutionFeature extends SuiteManagementFeature {
     }
     db.update("INSERT INTO app_logs (severity, module, action, status, message, metadata) VALUES ('INFO', 'scheduler', 'SCHEDULED_RUN_TRIGGERED', 'SUCCESS', ?, ?::jsonb)",
         "Scheduled run \"" + str(schedule.get("name")) + "\" triggered. Run ID: " + runId, json(Map.of("scheduleId", scheduleId, "runId", runId, "scriptCount", scripts.size())));
-    startExecution(runId, runName, xml, scripts);
   }
 
 }

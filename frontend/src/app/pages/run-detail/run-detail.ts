@@ -230,8 +230,8 @@ export class RunDetail implements OnInit, OnDestroy {
 
   refreshRunData(showLoader = false): void {
     this.loadRunDetails(showLoader);
-    this.loadLogs();
-    this.loadArtifacts();
+    this.loadLogs(!showLoader);
+    this.loadArtifacts(!showLoader);
   }
 
   loadRunDetails(showLoader = true): void {
@@ -239,7 +239,7 @@ export class RunDetail implements OnInit, OnDestroy {
       this.loading.set(true);
     }
 
-    this.executionService.getRunDetails(this.runId).subscribe({
+    this.executionService.getRunDetails(this.runId, !showLoader).subscribe({
       next: (data) => {
         this.run.set(data);
         this.refreshResultView();
@@ -257,8 +257,8 @@ export class RunDetail implements OnInit, OnDestroy {
     });
   }
 
-  loadLogs(): void {
-    this.executionService.getLogs(this.runId).subscribe({
+  loadLogs(background = false): void {
+    this.executionService.getLogs(this.runId, background).subscribe({
       next: (data) => {
         const orderedLogs = [...data].sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
         this.logs.set(orderedLogs);
@@ -268,8 +268,8 @@ export class RunDetail implements OnInit, OnDestroy {
     });
   }
 
-  loadArtifacts(): void {
-    this.executionService.getArtifacts(this.runId).subscribe({
+  loadArtifacts(background = false): void {
+    this.executionService.getArtifacts(this.runId, background).subscribe({
       next: (data) => this.artifacts.set(this.filterArtifacts(data)),
     });
   }
@@ -911,14 +911,14 @@ export class RunDetail implements OnInit, OnDestroy {
 
     this.refreshTimer = setInterval(() => {
       const current = this.run();
-      if (!current || current.status !== 'running') {
+      if (!current || !['queued','running','paused'].includes(current.status)) {
         this.stopAutoRefresh();
         return;
       }
 
       this.loadRunDetails(false);
-      this.loadLogs();
-      this.loadArtifacts();
+      this.loadLogs(true);
+      this.loadArtifacts(true);
     }, 12000);
   }
 

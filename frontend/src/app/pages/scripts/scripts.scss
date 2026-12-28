@@ -6,7 +6,7 @@
 
   &,
   *:not(.pi) {
-    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-family: var(--noesis-font);
     letter-spacing: 0;
   }
 }

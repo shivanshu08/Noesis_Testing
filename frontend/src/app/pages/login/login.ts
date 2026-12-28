@@ -17,8 +17,8 @@ import { DividerModule } from 'primeng/divider';
 import { FloatLabelModule } from 'primeng/floatlabel';
 import { SelectModule } from 'primeng/select';
 import { MessageService } from 'primeng/api';
-import { AlertOverlayComponent } from '../../components/alert-overlay/alert-overlay';
 import { AuthService } from '../../services/auth.service';
+import { GatewayService } from '../../services/gateway.service';
 import { ThemeService } from '../../services/theme.service';
 
 @Component({
@@ -28,9 +28,8 @@ import { ThemeService } from '../../services/theme.service';
     CommonModule, RouterLink, FormsModule, InputTextModule, PasswordModule, ButtonModule,
     MessageModule, CheckboxModule, IconFieldModule, InputIconModule,
     InputGroupModule, InputGroupAddonModule, CardModule, DividerModule,
-    FloatLabelModule, SelectModule, AlertOverlayComponent
+    FloatLabelModule, SelectModule
   ],
-  providers: [MessageService],
   templateUrl: './login.html',
   styleUrl: './login.scss',
 })
@@ -38,12 +37,12 @@ export class Login implements OnInit, OnDestroy {
   username = '';
   password = '';
   showPassword = false;
+  mfaCode = '';
+  mfaRequired = signal(false);
   loading = signal(false);
-  error = signal('');
-  successMsg = signal('');
   currentYear = new Date().getFullYear();
-  platform: PlatformId = 'test-automation';
-  platformName = 'Test Automation';
+  platform?: PlatformId;
+  platformName = 'My Apps';
   rotatingWords = ['Precision', 'Excellence', 'Compliance', 'You', 'Safety'];
   activeWordIndex = signal(0);
   wordChanging = signal(false);
@@ -53,6 +52,7 @@ export class Login implements OnInit, OnDestroy {
     private auth: AuthService,
     private router: Router,
     private route: ActivatedRoute,
+    public gateway: GatewayService,
     public themeService: ThemeService,
     private messageService: MessageService,
     @Inject(DOCUMENT) private document: Document
@@ -62,6 +62,7 @@ export class Login implements OnInit, OnDestroy {
     const requested = this.route.snapshot.paramMap.get('platform') as PlatformId;
     const names: Record<PlatformId, string> = { 'test-automation': 'Test Automation', 'csd-studio': 'CSD Studio', 'tenant-provisioning': 'Tenant Provisioning' };
     if (names[requested]) { this.platform = requested; this.platformName = names[requested]; }
+    this.gateway.load(false).subscribe({ error: () => {} });
     // Force Light Mode strictly for the Login page
     this.document.documentElement.classList.remove('dark-mode', 'p-dark');
     this.wordTimer = setInterval(() => {
@@ -91,13 +92,15 @@ export class Login implements OnInit, OnDestroy {
     }
     this.loading.set(true);
 
-    this.auth.login({ username: this.username, password: this.password, platform: this.platform }).subscribe({
+    this.auth.login({ username: this.username, password: this.password, platform: this.platform, environment: 'uat', mfaCode: this.mfaCode || undefined }).subscribe({
       next: () => {
         this.loading.set(false);
-        this.router.navigate([this.platform === 'test-automation' ? '/dashboard' : '/product/' + this.platform]);
+        if (!this.platform) return void this.router.navigate(['/my-apps']);
+        return void this.router.navigate(this.platform === 'test-automation' ? ['/dashboard'] : ['/product', this.platform]);
       },
       error: (err) => {
         this.loading.set(false);
+        if (err.status === 428) { this.mfaRequired.set(true); this.messageService.add({ severity: 'info', summary: 'Verification Required', detail: 'Enter the 6-digit code from your authenticator app.' }); return; }
         this.messageService.add({ severity: 'error', summary: 'Authentication Failed', detail: err.error?.error || 'Login failed. Please try again.' });
       },
     });

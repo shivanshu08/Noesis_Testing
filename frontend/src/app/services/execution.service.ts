@@ -4,6 +4,7 @@ import { Observable, Subject, catchError, retry, tap, throwError } from 'rxjs';
 import { environment } from '../../environments/environment';
 import { ExecutionRun, ExecutionLog, DashboardStats, ScheduledRun, ExecutionArtifact } from '../models/interfaces';
 import { SessionService } from './session.service';
+import { backgroundRequest } from './loading.service';
 
 @Injectable({ providedIn: 'root' })
 export class ExecutionService {
@@ -18,6 +19,7 @@ export class ExecutionService {
   private readonly globalExecutionHoldKey = 'execution-global-active';
 
   readonly liveLogs = signal<ExecutionLog[]>([]);
+  readonly liveRun = signal<ExecutionRun | null>(null);
   readonly activeRunStatus = signal<string | null>(null);
   readonly artifactsReady = signal<ExecutionArtifact[]>([]);
   
@@ -28,7 +30,7 @@ export class ExecutionService {
   initGlobalSocket(): void {
     if (this.globalPollHandle === null) {
       const poll = () => {
-        this.getRuns({ limit: 20 }).subscribe({
+        this.getRuns({ limit: 20 }, true).subscribe({
           next: (runs) => {
             const hasActiveRun = runs.some(run => this.isSessionProtectedRunStatus(run.status));
             if (hasActiveRun) {
@@ -66,10 +68,10 @@ export class ExecutionService {
   }
 
   private isSessionProtectedRunStatus(status: string | null | undefined): boolean {
-    return ['queued', 'running'].includes(String(status || '').toLowerCase());
+    return ['queued', 'running', 'paused'].includes(String(status || '').toLowerCase());
   }
 
-  runScripts(scriptIds: number[], suiteName?: string, environmentName = 'local'): Observable<{
+  runScripts(scriptIds: number[], suiteName?: string, environmentName = 'local', options?: { mode: 'preExecution' | 'postExecution'; headless: boolean; target: string; continueOnFailure: boolean; suiteId?: number }): Observable<{
     runId: number;
     message: string;
     totalScripts: number;
@@ -89,6 +91,7 @@ export class ExecutionService {
       scriptIds,
       suiteName,
       environment: environmentName,
+      ...options,
     }).pipe(
       tap(response => {
         this.sessionService.releaseExecutionTimeout(startHoldKey);
@@ -117,28 +120,28 @@ export class ExecutionService {
     return this.http.post(`${this.apiUrl}/rebuild/${runId}`, {});
   }
 
-  getRuns(filters?: { status?: string; limit?: number; offset?: number }): Observable<ExecutionRun[]> {
+  getRuns(filters?: { status?: string; limit?: number; offset?: number }, background = false): Observable<ExecutionRun[]> {
     let params = new HttpParams();
     if (filters?.status) params = params.set('status', filters.status);
     if (filters?.limit) params = params.set('limit', filters.limit.toString());
     if (filters?.offset) params = params.set('offset', filters.offset.toString());
-    return this.http.get<ExecutionRun[]>(`${this.apiUrl}/runs`, { params }).pipe(retry(2));
+    return this.http.get<ExecutionRun[]>(`${this.apiUrl}/runs`, { params, context: backgroundRequest(background) }).pipe(retry(2));
   }
 
-  getRunDetails(runId: number): Observable<ExecutionRun> {
-    return this.http.get<ExecutionRun>(`${this.apiUrl}/runs/${runId}`).pipe(retry(1));
+  getRunDetails(runId: number, background = false): Observable<ExecutionRun> {
+    return this.http.get<ExecutionRun>(`${this.apiUrl}/runs/${runId}`, { context: backgroundRequest(background) }).pipe(retry(1));
   }
 
-  getStats(): Observable<DashboardStats> {
-    return this.http.get<DashboardStats>(`${this.apiUrl}/stats`).pipe(retry(2));
+  getStats(background = false): Observable<DashboardStats> {
+    return this.http.get<DashboardStats>(`${this.apiUrl}/stats`, { context: backgroundRequest(background) }).pipe(retry(2));
   }
 
-  getLogs(runId: number): Observable<ExecutionLog[]> {
-    return this.http.get<ExecutionLog[]>(`${this.apiUrl}/logs/${runId}`);
+  getLogs(runId: number, background = false): Observable<ExecutionLog[]> {
+    return this.http.get<ExecutionLog[]>(`${this.apiUrl}/logs/${runId}`, { context: backgroundRequest(background) });
   }
 
-  getArtifacts(runId: number): Observable<ExecutionArtifact[]> {
-    return this.http.get<ExecutionArtifact[]>(`${this.apiUrl}/runs/${runId}/artifacts`);
+  getArtifacts(runId: number, background = false): Observable<ExecutionArtifact[]> {
+    return this.http.get<ExecutionArtifact[]>(`${this.apiUrl}/runs/${runId}/artifacts`, { context: backgroundRequest(background) });
   }
 
   getArtifactDownloadUrl(artifactId: number): string {
@@ -183,6 +186,10 @@ export class ExecutionService {
     environment?: string;
     description?: string;
     isOneTime?: boolean;
+    mode?: string;
+    target?: string;
+    headless?: boolean;
+    continueOnFailure?: boolean;
   }): Observable<ScheduledRun> {
     return this.http.post<ScheduledRun>(`${this.apiUrl}/schedule`, data);
   }
@@ -203,6 +210,7 @@ export class ExecutionService {
   connectToRun(runId: number): void {
     this.liveLogs.set([]);
     this.artifactsReady.set([]);
+    this.liveRun.set(null);
     this.activeRunStatus.set('running');
     this.lastRunLogId = 0;
     this.seenRunLogKeys.clear();
@@ -211,7 +219,7 @@ export class ExecutionService {
     this.holdRunSession(runId);
 
     const poll = () => {
-      this.getLogs(runId).subscribe({
+      this.getLogs(runId, true).subscribe({
         next: logs => {
           const fresh = logs.filter(log => {
             if (typeof log.id === 'number') {
@@ -229,8 +237,9 @@ export class ExecutionService {
         error: () => {},
       });
 
-      this.getRunDetails(runId).subscribe({
+      this.getRunDetails(runId, true).subscribe({
         next: run => {
+          this.liveRun.set(run);
           this.activeRunStatus.set(run.status);
           if (this.isSessionProtectedRunStatus(run.status)) {
             this.holdRunSession(runId);
@@ -238,7 +247,7 @@ export class ExecutionService {
             this.releaseRunSession();
           }
           if (run.status !== 'queued' && run.status !== 'running' && run.status !== 'paused') {
-            this.getArtifacts(runId).subscribe({
+            this.getArtifacts(runId, true).subscribe({
               next: artifacts => this.artifactsReady.set(artifacts),
               error: () => {},
             });

@@ -14,7 +14,7 @@
     radial-gradient(circle at 8% 0%, rgba(59, 130, 246, 0.16), transparent 28%),
     linear-gradient(180deg, #071121 0%, #071121 100%);
   color: #ffffff;
-  font-family: 'Inter', 'Fira Sans', Arial, sans-serif;
+  font-family: var(--noesis-font);
 }
 
 .login-topbar {
@@ -36,12 +36,10 @@
   width: 42px;
   height: 42px;
   border-radius: 12px;
-  display: grid;
-  place-items: center;
-  background: linear-gradient(135deg, #3b82f6 0%, #2563eb 100%);
-  color: #ffffff;
-  font-size: 1.12rem;
-  font-weight: 800;
+  display: block;
+  flex: none;
+  padding: 3px;
+  background: #ffffff;
   box-shadow: 0 12px 28px rgba(59, 130, 246, 0.25);
 }
 
@@ -82,18 +80,7 @@
   }
 }
 
-.brand-divider {
-  width: 1px;
-  height: 20px;
-  background: rgba(255, 255, 255, 0.26);
-}
 
-.brand-sub {
-  color: rgba(255, 255, 255, 0.48);
-  font-size: 0.78rem;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-}
 
 .login-shell {
   width: min(1180px, calc(100vw - 48px));
@@ -439,9 +426,6 @@
     font-size: 1.05rem;
   }
 
-  .brand-sub {
-    font-size: 0.72rem;
-  }
 
   .login-shell {
     width: calc(100vw - 24px);
@@ -463,3 +447,4 @@
 }
 
 .back-to-products{display:inline-flex;align-items:center;gap:7px;color:#64748b;text-decoration:none;font-size:12px;font-weight:700;margin-bottom:18px}.login-product{display:inline-flex;align-items:center;gap:7px;background:#edf4ff;color:#285db8;padding:7px 10px;border-radius:8px;font-size:12px;font-weight:750;margin-bottom:12px}
+.sso-divider{display:flex;align-items:center;gap:10px;margin:18px 0;color:#94a0b2;font-size:10px}.sso-divider::before,.sso-divider::after{content:"";height:1px;flex:1;background:#e2e8f0}.sso-btn{height:44px;display:flex;align-items:center;justify-content:center;gap:9px;border:1px solid #d8e0eb;border-radius:9px;color:#263650;background:#fff;text-decoration:none;font-size:12px;font-weight:700}.sso-btn:hover{background:#f8fafc}

@@ -19,6 +19,8 @@ export interface LoginRequest {
   username: string;
   password: string;
   platform?: PlatformId;
+  environment?: string;
+  mfaCode?: string;
 }
 
 export interface ScriptAssignmentEntry {
@@ -117,7 +119,7 @@ export interface ScriptConfigurationRun {
 
 export interface ScriptConfigurationEditableFile {
   path: string;
-  fileType: 'java' | 'json' | string;
+  fileType: 'yaml' | 'json' | string;
   reference: string;
   sourceType: 'java_config' | 'json' | 'attachment' | 'data_file' | string;
   existsOnDisk: boolean;
@@ -128,7 +130,7 @@ export interface ScriptConfigurationEditableFile {
 export interface ScriptConfigurationFileContent {
   path: string;
   fileName: string;
-  fileType: 'java' | 'json' | string;
+  fileType: 'yaml' | 'json' | string;
   reference?: string;
   fileSizeBytes?: number | null;
   lastModifiedAt?: string | null;
@@ -196,12 +198,9 @@ export interface ScriptConfigurationDetail {
     updatedAt?: string | null;
     createdBy?: string | null;
   };
-  java: {
-    packageName?: string | null;
-    imports: string[];
-    annotations: string[];
-    methods: string[];
-    testMethods?: string[];
+  yaml: {
+    stepNames: string[];
+    steps: string[];
     previewLines: string[];
     lineCount: number;
     fileSizeBytes?: number;
@@ -210,7 +209,7 @@ export interface ScriptConfigurationDetail {
     sourceReadError?: string | null;
   };
   resources: {
-    javaConfigs: ScriptConfigurationResource[];
+    yamlFiles: ScriptConfigurationResource[];
     jsonFiles: ScriptConfigurationResource[];
     attachments: ScriptConfigurationResource[];
     dataFiles: ScriptConfigurationResource[];
@@ -255,7 +254,9 @@ export interface TestSuite {
   tags?: string[];
   createdBy?: string;
   scriptCount?: number;
+  unavailableScriptCount?: number;
   scripts?: SuiteScript[];
+  lastRunId?: number;
   lastRunStatus?: string;
   lastRunAt?: string;
   createdAt: string;
@@ -269,6 +270,8 @@ export interface SuiteScript {
   categoryName: string;
   categoryColor: string;
   executionOrder: number;
+  isActive?: boolean;
+  filePath?: string;
 }
 
 export interface SuiteAuditLog {
@@ -314,7 +317,13 @@ export interface ExecutionRun {
     workspacePath?: string;
     suiteFilePath?: string;
     suiteFileName?: string;
-    mavenCommand?: string;
+    engine?: string;
+    mode?: string;
+    target?: string;
+    activeScriptId?: number;
+    pauseSupported?: boolean;
+    pauseRequested?: boolean;
+    checkpoint?: { phase: string; step: number; total: number; name: string };
     reportsDirectory?: string;
     environment?: string | null;
     certificateHardeningStatus?: string;

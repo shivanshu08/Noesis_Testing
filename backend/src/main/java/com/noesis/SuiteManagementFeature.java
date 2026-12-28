@@ -3,6 +3,7 @@ package com.noesis;
 
 import com.sun.net.httpserver.HttpExchange;
 import java.io.IOException;
+import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
@@ -17,9 +18,18 @@ class SuiteManagementFeature extends ScriptManagementFeature {
       params.add(auth.userId);
     }
     send(ex, 200, db.rows("""
-        SELECT ts.*, u.full_name AS created_by_name,
-          (SELECT COUNT(*)::int FROM suite_scripts ss WHERE ss.suite_id = ts.id) AS script_count
+        SELECT ts.*, u.full_name AS created_by_name, latest.id AS last_run_id,
+          latest.status::text AS last_run_status, latest.started_at AS last_run_at,
+          members.script_count, members.unavailable_script_count
         FROM test_suites ts LEFT JOIN users u ON ts.created_by = u.id
+        LEFT JOIN LATERAL (
+          SELECT id, status, started_at FROM execution_runs WHERE suite_id=ts.id ORDER BY id DESC LIMIT 1
+        ) latest ON TRUE
+        CROSS JOIN LATERAL (
+          SELECT count(*)::int AS script_count,
+            count(*) FILTER (WHERE NOT s.is_active OR lower(s.file_path) !~ '[.]ya?ml$')::int AS unavailable_script_count
+          FROM suite_scripts ss JOIN scripts s ON s.id=ss.script_id WHERE ss.suite_id=ts.id
+        ) members
         WHERE 1=1
         """ + filter + " ORDER BY ts.name", params.toArray()));
   }
@@ -29,7 +39,8 @@ class SuiteManagementFeature extends ScriptManagementFeature {
     if (suite == null) throw new ApiException(404, "Suite not found.");
     requireSuiteAccess(auth, id, "Access denied: This suite contains scripts not assigned to you.");
     suite.put("scripts", db.rows("""
-        SELECT s.id, s.name, s.class_name, sc.name AS category_name, sc.color AS category_color, ss.execution_order
+        SELECT s.id, s.name, s.class_name, s.is_active, s.file_path,
+          sc.name AS category_name, sc.color AS category_color, ss.execution_order
         FROM suite_scripts ss JOIN scripts s ON ss.script_id = s.id JOIN script_categories sc ON s.category_id = sc.id
         WHERE ss.suite_id = ? ORDER BY ss.execution_order
         """, id));
@@ -40,14 +51,27 @@ class SuiteManagementFeature extends ScriptManagementFeature {
     edit(auth);
     Map<String, Object> b = body(ex);
     String name = str(b.get("name")).trim();
-    List<Integer> scriptIds = intList(b.get("scriptIds"));
-    if (name.isBlank() || scriptIds.isEmpty()) throw new ApiException(400, "Suite name and at least one script are required.");
-    if ("tester".equals(auth.role) && !hasAssignedScripts(auth.userId, scriptIds)) throw new ApiException(403, "Access denied: One or more scripts are not assigned to you.");
-    Map<String, Object> created = db.one("INSERT INTO test_suites (name, description, is_parallel, thread_count, tags, created_by) VALUES (?, ?, ?, ?, ?::jsonb, ?) RETURNING id",
-        name, b.get("description"), b.getOrDefault("isParallel", false), b.getOrDefault("threadCount", 1), b.containsKey("tags") ? json(b.get("tags")) : null, auth.userId);
-    int suiteId = intValue(created.get("id"), 0);
-    int order = 1;
-    for (Integer sid : scriptIds) db.update("INSERT INTO suite_scripts (suite_id, script_id, execution_order) VALUES (?, ?, ?)", suiteId, sid, order++);
+    if (name.isBlank()) throw new ApiException(400, "A suite name is required.");
+    List<Integer> scriptIds = validateSuiteScripts(auth, b.get("scriptIds"));
+    int suiteId;
+    try (var connection = db.connection()) {
+      connection.setAutoCommit(false);
+      try (var insert = connection.prepareStatement("""
+          INSERT INTO test_suites(name,description,tags,created_by) VALUES (?,?,?::jsonb,?)
+          ON CONFLICT(name) DO NOTHING RETURNING id
+          """)) {
+        db.bind(insert, new Object[]{name, b.get("description"), b.containsKey("tags") ? json(b.get("tags")) : null, auth.userId});
+        try (var row = insert.executeQuery()) {
+          if (!row.next()) throw new ApiException(409, "A suite with this name already exists.");
+          suiteId = row.getInt(1);
+        }
+        insertSuiteScripts(connection, suiteId, scriptIds);
+        connection.commit();
+      } catch (SQLException | RuntimeException e) {
+        connection.rollback();
+        throw e;
+      }
+    }
     logSuiteEvent(auth, "SUITES_CREATE", "Suite created: \"" + name + "\".", Map.of("suiteId", suiteId, "suiteName", name, "scriptIds", scriptIds, "scriptCount", scriptIds.size()));
     send(ex, 201, Map.of("id", suiteId, "message", "Suite created."));
   }
@@ -57,20 +81,57 @@ class SuiteManagementFeature extends ScriptManagementFeature {
     Map<String, Object> b = body(ex);
     if (db.one("SELECT id FROM test_suites WHERE id = ?", id) == null) throw new ApiException(404, "Suite not found.");
     requireSuiteAccess(auth, id, "Access denied: You do not have permission to modify this suite as it contains scripts not assigned to you.");
-    if (b.containsKey("scriptIds")) {
-      List<Integer> newIds = intList(b.get("scriptIds"));
-      if (newIds.isEmpty()) throw new ApiException(400, "At least one valid script is required.");
-      if ("tester".equals(auth.role) && !hasAssignedScripts(auth.userId, newIds)) throw new ApiException(403, "Access denied: One or more scripts are not assigned to you.");
-    }
-    db.update("UPDATE test_suites SET name = COALESCE(?, name), description = COALESCE(?, description), is_parallel = COALESCE(?, is_parallel), thread_count = COALESCE(?, thread_count), tags = COALESCE(?::jsonb, tags), updated_at = NOW() WHERE id = ?",
-        b.get("name"), b.get("description"), b.get("isParallel"), b.get("threadCount"), b.containsKey("tags") ? json(b.get("tags")) : null, id);
-    if (b.containsKey("scriptIds")) {
-      db.update("DELETE FROM suite_scripts WHERE suite_id = ?", id);
-      int order = 1;
-      for (Integer sid : intList(b.get("scriptIds"))) db.update("INSERT INTO suite_scripts (suite_id, script_id, execution_order) VALUES (?, ?, ?)", id, sid, order++);
+    String name = b.containsKey("name") ? str(b.get("name")).trim() : null;
+    if (name != null && name.isEmpty()) throw new ApiException(400, "A suite name is required.");
+    List<Integer> scriptIds = b.containsKey("scriptIds") ? validateSuiteScripts(auth, b.get("scriptIds")) : null;
+    try (var connection = db.connection()) {
+      connection.setAutoCommit(false);
+      try (var update = connection.prepareStatement("""
+          UPDATE test_suites SET name=COALESCE(?,name), description=COALESCE(?,description),
+            is_parallel=false, thread_count=1, tags=COALESCE(?::jsonb,tags), updated_at=NOW() WHERE id=?
+          """)) {
+        db.bind(update, new Object[]{name, b.get("description"), b.containsKey("tags") ? json(b.get("tags")) : null, id});
+        if (update.executeUpdate() == 0) throw new ApiException(404, "Suite not found.");
+        if (scriptIds != null) {
+          try (var clear = connection.prepareStatement("DELETE FROM suite_scripts WHERE suite_id=?")) {
+            clear.setInt(1, id);
+            clear.executeUpdate();
+          }
+          insertSuiteScripts(connection, id, scriptIds);
+        }
+        connection.commit();
+      } catch (SQLException | RuntimeException e) {
+        connection.rollback();
+        if (e instanceof SQLException sql && "23505".equals(sql.getSQLState()))
+          throw new ApiException(409, "A suite with this name already exists.");
+        throw e;
+      }
     }
     logSuiteEvent(auth, "SUITES_UPDATE", "Suite updated: #" + id + ".", Map.of("suiteId", id));
     send(ex, 200, message("Suite updated."));
+  }
+
+  private List<Integer> validateSuiteScripts(Auth auth, Object selection) throws SQLException {
+    List<Integer> ids = intList(selection).stream().distinct().toList();
+    if (ids.isEmpty()) throw new ApiException(400, "Choose at least one scenario.");
+    if ("tester".equals(auth.role) && !hasAssignedScripts(auth.userId, ids))
+      throw new ApiException(403, "One or more scenarios are not assigned to you.");
+    String sql = "SELECT count(*)::int AS count FROM scripts WHERE is_active AND lower(file_path) ~ '[.]ya?ml$' AND id IN (" + placeholders(ids.size()) + ")";
+    if (intValue(db.one(sql, ids.toArray()).get("count"), 0) != ids.size())
+      throw new ApiException(400, "The suite includes unavailable scenarios. Remove or replace them before saving.");
+    return ids;
+  }
+
+  private void insertSuiteScripts(Connection connection, int suiteId, List<Integer> ids) throws SQLException {
+    try (var insert = connection.prepareStatement("INSERT INTO suite_scripts(suite_id,script_id,execution_order) VALUES (?,?,?)")) {
+      for (int i = 0; i < ids.size(); i++) {
+        insert.setInt(1, suiteId);
+        insert.setInt(2, ids.get(i));
+        insert.setInt(3, i + 1);
+        insert.addBatch();
+      }
+      insert.executeBatch();
+    }
   }
 
   protected void duplicateSuite(HttpExchange ex, Auth auth, int id) throws IOException, SQLException {

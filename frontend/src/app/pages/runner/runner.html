@@ -33,6 +33,16 @@
             (onClick)="openScheduleDialog()"
             id="btn-schedule-run"
           />
+          <p-togglebutton
+            id="runner-headless"
+            [(ngModel)]="headless"
+            onLabel="Headless: on"
+            offLabel="Headless: off"
+            onIcon="pi pi-eye-slash"
+            offIcon="pi pi-desktop"
+            ariaLabel="Headless execution"
+            pTooltip="Request a hidden browser when supported by the scenario"
+          />
           <p-button
             label="Run Selected"
             icon="pi pi-bolt"
@@ -45,7 +55,7 @@
           <div class="execution-toolbar" [class.paused]="runStatus() === 'paused'">
             <div class="execution-state">
               <span class="state-dot"></span>
-              <span class="state-label">{{ runStatus() === 'paused' ? 'Paused' : 'Running' }}</span>
+              <span class="state-label">{{ runStatus() === 'paused' ? 'Paused' : latestRunDetails()?.runMetadata?.pauseRequested ? 'Pause requested' : 'Running' }}</span>
               <span class="state-divider"></span>
               <span class="elapsed-badge">
                 <i class="pi pi-stopwatch"></i>
@@ -53,9 +63,10 @@
               </span>
             </div>
             <div class="execution-actions">
-              @if (runStatus() === 'running') {
+              @if (runStatus() === 'running' && latestRunDetails()?.runMetadata?.pauseSupported) {
                 <p-button
-                  label="Pause"
+                  label="Pause at next step"
+                  [disabled]="latestRunDetails()?.runMetadata?.pauseRequested === true"
                   icon="pi pi-pause"
                   severity="warn"
                   [outlined]="true"
@@ -74,16 +85,9 @@
                   id="btn-resume-execution"
                 />
               }
-              <p-button
-                icon="pi pi-wrench"
-                severity="info"
-                [outlined]="true"
-                pTooltip="Rebuild paused workspace"
-                [disabled]="runStatus() !== 'paused'"
-                styleClass="execution-action-btn"
-                (onClick)="rebuildExecution()"
-                id="btn-rebuild-execution"
-              />
+              @if (runStatus() === 'paused' && latestRunDetails()?.runMetadata?.activeScriptId) {
+                <p-button label="Edit pending YAML" icon="pi pi-file-edit" severity="info" [outlined]="true" (onClick)="editPausedScenario()" />
+              }
               <p-button
                 label="Stop"
                 icon="pi pi-stop"
@@ -99,6 +103,9 @@
       </div>
     </div>
 
+    @if (running() && latestRunDetails()?.runMetadata?.checkpoint; as point) {
+      @if (point.step) { <p class="checkpoint-status">Step {{ point.step }} of {{ point.total }} · {{ point.name }}</p> }
+    }
     <div class="runner-status-strip">
       <button type="button" class="status-metric" [class.active]="!hasRunnerMetricFilter" (click)="showAllScriptsMetric()">
         <span>{{ filteredScripts.length }}</span>
@@ -205,7 +212,7 @@
                   <div class="script-title-line">
                     <span class="script-name">{{ script.name }}</span>
                   </div>
-                  <span class="script-class">{{ script.className.split('.').pop() }}</span>
+                  <span class="script-class">{{ script.filePath || script.className }}</span>
                 </div>
                 <div class="script-row-meta">
                   <p-tag [value]="getCategoryName(script.categoryId)" size="small" severity="secondary" styleClass="script-category-tag" />
@@ -418,7 +425,7 @@
     </div>
 
     <div class="confirm-name-input">
-      <label for="run-env-select">Environment</label>
+      <label for="run-env-select">Run label</label>
       <p-select
         [options]="environments"
         [(ngModel)]="executionEnvironment"
@@ -431,12 +438,32 @@
         id="run-env-select"
       />
     </div>
+    <div class="confirm-name-input">
+      <label for="run-target">Playwright target</label>
+      <p-select inputId="run-target" [options]="targetOptions()" [(ngModel)]="target" optionLabel="label" optionValue="value" appendTo="body" [style]="{width:'100%'}"/>
+    </div>
+    <div class="confirm-name-input">
+      <label for="run-mode">Execution mode</label>
+      <p-select inputId="run-mode" [options]="modeOptions" [(ngModel)]="executionMode" optionLabel="label" optionValue="value" appendTo="body" [style]="{width:'100%'}"/>
+    </div>
+    <div class="confirm-name-input">
+      <label><input type="checkbox" [(ngModel)]="continueOnFailure"> Continue after step failures</label>
+    </div>
   </div>
 
   <ng-template #footer>
     <div class="confirm-footer">
       <p-button label="Cancel" [text]="true" severity="secondary" (onClick)="cancelRunConfirm()" />
-      <p-button label="Run Now" icon="pi pi-bolt" (onClick)="confirmAndRun()" [disabled]="hasDependencyCycleInSelection" id="btn-confirm-run" />
+      <p-togglebutton
+        id="confirm-headless"
+        [(ngModel)]="headless"
+        onLabel="Headless: on"
+        offLabel="Headless: off"
+        onIcon="pi pi-eye-slash"
+        offIcon="pi pi-desktop"
+        ariaLabel="Headless execution"
+      />
+      <p-button [label]="headless ? 'Run Headless' : 'Run Now'" icon="pi pi-bolt" (onClick)="confirmAndRun()" [disabled]="hasDependencyCycleInSelection" id="btn-confirm-run" />
     </div>
   </ng-template>
 </p-dialog>
@@ -460,7 +487,7 @@
     <div class="dependency-map-body">
       <div class="dependency-map-head">
         <strong>{{ script.name }}</strong>
-        <span>{{ script.className.split('.').pop() }}</span>
+        <span>{{ script.filePath || script.className }}</span>
       </div>
 
       <div class="dependency-map-grid">

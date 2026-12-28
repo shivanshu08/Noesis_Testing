@@ -37,19 +37,11 @@
         width: 34px;
         height: 34px;
         min-width: 34px;
-        background: var(--noesis-primary);
+        background: #ffffff;
         border-radius: 8px;
-        display: flex;
-        align-items: center;
-        justify-content: center;
+        display: block;
+        padding: 2px;
         box-shadow: 0 4px 10px rgba(0, 0, 0, 0.15);
-
-        .logo-letter {
-          color: #ffffff;
-          font-size: 1.25rem;
-          font-weight: 800;
-          line-height: 1;
-        }
       }
 
       .logo-text {
@@ -122,33 +114,50 @@
     padding: 18px 14px 10px;
     border-top: 1px solid color-mix(in srgb, var(--noesis-sidebar-muted, var(--surface-border)) 24%, transparent);
 
-    .sidebar-user {
+    .workspace-account {
       display: flex;
       align-items: center;
-      gap: 14px;
-      padding: 4px 6px 16px;
-      margin-bottom: 6px;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .account-trigger {
+      display: flex;
+      flex: 1;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+      border: 0;
+      border-radius: 9px;
+      padding: 3px 0;
       background: transparent;
+      color: var(--noesis-sidebar-text);
+      text-align: left;
+      font: 650 14px var(--noesis-font);
+      cursor: pointer;
 
-      &.compact {
-        justify-content: center;
-        padding: 4px 0 14px;
-      }
+      &:hover { background: var(--noesis-sidebar-active); }
+      i { font-size: 11px; color: var(--noesis-sidebar-muted); }
+    }
 
-      .sidebar-user-info {
-        display: flex;
-        flex-direction: column;
-        overflow: hidden;
+    .account-name {
+      flex: 1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
 
-        .sidebar-user-name {
-          font-size: 1rem;
-          font-weight: 800;
-          color: var(--noesis-sidebar-text, var(--text-color));
-          white-space: nowrap;
-          overflow: hidden;
-          text-overflow: ellipsis;
-        }
-      }
+    .workspace-switch {
+      display: grid;
+      place-items: center;
+      flex: 0 0 40px;
+      height: 40px;
+      border-radius: 10px;
+      color: #2765da;
+      background: color-mix(in srgb, #3b82f6 10%, var(--noesis-sidebar-bg));
+      transition: background .16s ease;
+
+      &:hover { background: color-mix(in srgb, #3b82f6 18%, var(--noesis-sidebar-bg)); }
     }
 
     .footer-actions {
@@ -388,6 +397,10 @@
     .sidebar-footer {
       padding: 14px 8px 10px;
 
+      .workspace-account { flex-direction: column; }
+      .workspace-switch { flex-basis: auto; width: 40px; }
+      .account-trigger { flex: none; }
+
       .footer-actions {
         display: flex;
         flex-direction: column;
@@ -587,4 +600,12 @@
       }
     }
   }
+}
+
+:host ::ng-deep .workspace-avatar {
+  width: 40px;
+  height: 40px;
+  background: linear-gradient(145deg, #245deb, #4b94eb);
+  color: #fff;
+  font: 700 14px var(--noesis-font);
 }
