@@ -6,7 +6,7 @@
   "scripts": {
     "build": "mvn -DskipTests package",
     "start": "java -jar target/noesis-testing-backend-1.0.0.jar",
-    "dev": "mvn -Dexec.mainClass=com.noesis.NoesisTestingApplication exec:java",
+    "dev": "mvn compile exec:java -Dexec.mainClass=com.noesis.NoesisTestingApplication",
     "db:init": "mvn -Dexec.mainClass=com.noesis.NoesisTestingApplication exec:java"
   }
 }

@@ -148,6 +148,7 @@ class UserManagementFeature extends AuthFeature {
   protected void ensureUserSetup() {
     try { db.update("ALTER TABLE users ADD COLUMN IF NOT EXISTS password_setup_required BOOLEAN NOT NULL DEFAULT FALSE"); } catch(Exception ignored) {}
     try { db.update("CREATE TABLE IF NOT EXISTS user_setup_tokens (id BIGSERIAL PRIMARY KEY,user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,token_hash CHAR(64) NOT NULL UNIQUE,expires_at TIMESTAMP NOT NULL,used_at TIMESTAMP,created_at TIMESTAMP NOT NULL DEFAULT NOW())"); } catch(Exception ignored) {}
+    try { db.update("UPDATE user_setup_tokens SET expires_at=LEAST(expires_at,created_at+INTERVAL '5 minutes') WHERE used_at IS NULL AND expires_at>created_at+INTERVAL '5 minutes'"); } catch(Exception ignored) {}
   }
   private boolean mailConfigured() { return Boolean.parseBoolean(env.value("MAIL_ENABLED","false")) && !env.value("SMTP_HOST","").isBlank() && !env.value("SMTP_USER","").isBlank() && !env.value("SMTP_PASSWORD","").isBlank() && !env.value("MAIL_FROM",env.value("SMTP_USER","")).isBlank(); }
   private String randomToken() { byte[] b=new byte[32]; new SecureRandom().nextBytes(b); return Base64.getUrlEncoder().withoutPadding().encodeToString(b); }
@@ -158,7 +159,7 @@ class UserManagementFeature extends AuthFeature {
     Map<String,Object> account=db.one("SELECT u.username,u.full_name,u.role,%s AS platform_access FROM users u WHERE u.id=?".formatted(EFFECTIVE_PLATFORM_ACCESS),id);
     if(account==null) throw new ApiException(404,"User account not found.");
     String token=randomToken(); db.update("UPDATE user_setup_tokens SET used_at=NOW() WHERE user_id=? AND used_at IS NULL",id);
-    db.update("INSERT INTO user_setup_tokens(user_id,token_hash,expires_at) VALUES(?,?,NOW()+INTERVAL '24 hours')",id,sha256(token));
+    db.update("INSERT INTO user_setup_tokens(user_id,token_hash,expires_at) VALUES(?,?,NOW()+INTERVAL '5 minutes')",id,sha256(token));
     String base=env.value("NOESIS_PUBLIC_URL","http://localhost:4200").replaceAll("/+$","");
     String link=base+"/account-setup?token="+token;
     boolean reset=subject.toLowerCase(java.util.Locale.ROOT).contains("reset");
@@ -182,7 +183,7 @@ class UserManagementFeature extends AuthFeature {
             <div style="margin:5px 0"><strong>Account role:</strong> %s</div>
             <div style="margin:5px 0"><strong>Applications:</strong> %s</div>
           </div>
-          <p style="font-size:14px;line-height:1.6">This one-time link expires in <strong>24 hours</strong>. If it expires, contact your NOESIS Manager administrator and request a new link.</p>
+          <p style="font-size:14px;line-height:1.6">This one-time link expires in <strong>5 minutes</strong>. Open it now; if it expires, ask your NOESIS Manager administrator to send a new link.</p>
           <p style="margin:24px 0"><a style="display:inline-block;background:#3478f6;color:#ffffff;padding:13px 20px;border-radius:7px;text-decoration:none;font-weight:700" href="%s">%s</a></p>
           <p style="font-size:13px;line-height:1.6;color:#52647e">For your security, do not forward or share this link. NOESIS Manager support will never ask you to send your password by email.</p>
           <p style="font-size:13px;line-height:1.6;color:#52647e">If you did not request this or do not recognize the account, you can ignore this email and contact your administrator. No password change will happen unless you use the link and complete the form.</p>

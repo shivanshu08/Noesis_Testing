@@ -1497,11 +1497,19 @@
 
   .script-item {
     grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+    gap: 8px 10px;
+    padding: 12px 8px;
 
     .script-row-meta {
-      grid-column: 2;
+      grid-column: 1 / -1;
+      width: 100%;
       justify-content: flex-start;
       flex-wrap: wrap;
+    }
+
+    .script-actions {
+      margin-left: auto;
     }
   }
 
