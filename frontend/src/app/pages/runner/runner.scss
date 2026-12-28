@@ -1,7 +1,13 @@
-.runner-page {
-  max-width: 1600px;
+:host {
+  display: block;
   width: 100%;
-  margin: 0 auto;
+  min-width: 0;
+}
+
+.runner-page {
+  max-width: 100%;
+  min-width: 0;
+  width: 100%;
   color: var(--noesis-text);
 }
 
@@ -370,11 +376,7 @@
 .script-name,
 .script-class {
   display: block;
-  overflow: visible;
-  text-overflow: clip;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  word-break: break-word;
+  min-width: 0;
 }
 
 .script-name {
@@ -396,6 +398,9 @@
   font-family: 'JetBrains Mono', 'Cascadia Code', monospace;
   font-size: 0.74rem;
   line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .script-dependency-meta {
@@ -1468,6 +1473,10 @@
     grid-template-columns: 1fr;
   }
 
+  .runner-status-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+
   .script-list,
   .log-viewer {
     max-height: none;
@@ -1497,20 +1506,41 @@
 
   .script-item {
     grid-template-columns: auto minmax(0, 1fr);
-    align-items: start;
+    align-items: center;
     gap: 8px 10px;
-    padding: 12px 8px;
+    padding: 10px 8px;
 
     .script-row-meta {
       grid-column: 1 / -1;
       width: 100%;
       justify-content: flex-start;
-      flex-wrap: wrap;
+      flex-wrap: nowrap;
+      gap: 6px;
     }
 
     .script-actions {
       margin-left: auto;
+      opacity: 1;
     }
+  }
+
+  .script-name {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-height: 1.2;
+  }
+
+  :host ::ng-deep .btn-config-dependency.p-button {
+    display: none;
+  }
+
+  :host ::ng-deep .script-category-tag.p-tag {
+    max-width: min(55vw, 220px);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .selected-summary {
@@ -1524,5 +1554,20 @@
 
   .dependency-map-grid {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 520px) {
+  .runner-status-strip {
+    grid-template-columns: 1fr !important;
+  }
+
+  .selection-header {
+    gap: 4px;
+  }
+
+  .selection-actions {
+    width: 100%;
+    justify-content: flex-end;
   }
 }
