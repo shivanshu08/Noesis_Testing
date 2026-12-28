@@ -1,0 +1,45 @@
+<p-dialog [visible]="true" (visibleChange)="close()" [modal]="true" [draggable]="false" [dismissableMask]="false" [closeOnEscape]="false" appendTo="body"
+  [style]="{ width: '900px', maxWidth: 'calc(100vw - 24px)' }" [header]="'Edit ' + lane().name">
+  <div class="editor">
+    <p class="where">
+      <i class="pi pi-pause-circle"></i>
+      <span>Paused before step {{ lane().checkpoint?.step }} of {{ lane().checkpoint?.total }}: <strong>{{ lane().checkpoint?.name }}</strong>.
+        You can change this step, the steps after it, and the JSON data. Steps that already ran stay as they are.</span>
+    </p>
+
+    <div class="files" role="tablist" aria-label="Files of this script">
+      @for (file of files(); track file.path) {
+        <button type="button" role="tab" [attr.aria-selected]="selected() === file.path" [class.active]="selected() === file.path" [title]="file.path" (click)="select(file.path)">
+          <span class="kind">{{ file.fileType }}</span>{{ file.path.split('/').pop() }}@if (isChanged(file.path)) { <b title="Not saved yet">•</b> }
+        </button>
+      }
+    </div>
+
+    @if (loading()) {
+      <div class="wait"><i class="pi pi-spin pi-spinner"></i> Loading</div>
+    } @else if (draft(); as current) {
+      <textarea spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" [attr.aria-label]="selected()" [ngModel]="current.content" (ngModelChange)="type($event)" [disabled]="busy()"></textarea>
+    }
+
+    @if (problem()) { <p class="problem" role="alert">{{ problem() }}</p> }
+    @if (note()) { <p class="note" role="status">{{ note() }}</p> }
+    <app-validation-issues [issues]="issues()" />
+    @if (inUse() && runningOthers().length) {
+      <p class="choice">Your changes stay here while the other scripts pause.
+        <p-button label="Pause the other scripts" icon="pi pi-pause" size="small" severity="warn" [outlined]="true" [loading]="busy()" (onClick)="pauseOthers()" />
+      </p>
+    }
+    @if (dataRejected()) {
+      <p class="choice">The files are saved. Continue with the data the browser already loaded, or change the JSON and try again.
+        <p-button label="Continue with the data already loaded" size="small" severity="warn" [outlined]="true" [loading]="busy()" (onClick)="saveAndContinue(true)" />
+      </p>
+    }
+  </div>
+
+  <ng-template #footer>
+    @if (confirmClose()) { <span class="unsaved">Your changes are not saved.</span> }
+    <p-button [label]="confirmClose() ? 'Discard changes' : 'Close'" [text]="true" severity="secondary" [disabled]="busy()" (onClick)="close()" />
+    <p-button label="Save" icon="pi pi-save" severity="secondary" [outlined]="true" [disabled]="busy() || !changed().length" (onClick)="save()" />
+    <p-button [label]="changed().length ? 'Save and continue' : 'Continue'" icon="pi pi-play" severity="success" [loading]="busy()" [disabled]="loading() || lane().status !== 'paused'" (onClick)="saveAndContinue()" />
+  </ng-template>
+</p-dialog>

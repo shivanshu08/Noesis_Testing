@@ -1,0 +1,121 @@
+<div class="board">
+  <header class="head">
+    <div>
+      <h1>Live Board</h1>
+      <p>Watch scripts that run at the same time. Pause one, edit its YAML or JSON, and continue from the same step.</p>
+    </div>
+    <p-button label="New Run" icon="pi pi-bolt" routerLink="/runner" />
+  </header>
+
+  @if (offline()) { <p class="notice bad" role="alert"><i class="pi pi-exclamation-triangle"></i> The server does not answer. This page keeps trying.</p> }
+
+  @if (runs().length > 1 || (runs().length === 1 && run() && runs()[0].id !== run()!.id)) {
+    <nav class="runs" aria-label="Active runs">
+      @for (item of runs(); track item.id) {
+        <button type="button" [class.active]="item.id === run()?.id" (click)="open(item.id)">
+          #{{ item.id }} {{ item.runName }} <small>{{ item.queuePosition ? 'Queued #' + item.queuePosition : (item.status | titlecase) }}</small>
+        </button>
+      }
+    </nav>
+  }
+
+  @if (loading()) {
+    <div class="empty"><i class="pi pi-spin pi-spinner"></i><p>Loading live runs</p></div>
+  } @else if (run(); as current) {
+    <section class="summary">
+      <div class="title">
+        <a [routerLink]="['/run', current.id]">#{{ current.id }} {{ current.runName || 'Run' }}</a>
+        <p-tag [value]="current.queuePosition ? 'Queued #' + current.queuePosition : (current.status | titlecase)" [severity]="severity(current.status)" />
+      </div>
+      <p class="counts">
+        <span>{{ finished().length }} of {{ current.totalScripts }} finished</span>
+        <span class="good">{{ current.passedCount }} passed</span>
+        <span [class.bad]="current.failedCount + current.errorCount">{{ current.failedCount + current.errorCount }} failed</span>
+        @if (current.skippedCount) { <span>{{ current.skippedCount }} skipped or stopped</span> }
+        @if (live()) { <span>{{ lanes().length }} of {{ current.runMetadata?.parallel || 1 }} browser{{ (current.runMetadata?.parallel || 1) === 1 ? '' : 's' }} in use</span> }
+      </p>
+      <div class="actions">
+        @if (live()) {
+          @if (canContinueAll()) { <p-button label="Continue all" icon="pi pi-play" severity="success" size="small" [loading]="isBusy(0, 'resume')" (onClick)="resume()" /> }
+          <p-button label="Pause all" icon="pi pi-pause" severity="secondary" size="small" [outlined]="true" [disabled]="!canPauseAll()" [loading]="isBusy(0, 'pause')" (onClick)="pause()" />
+        }
+        @if (live() || current.status === 'queued') {
+          <p-button [label]="confirmStop() === 0 ? 'Click again to stop' : current.status === 'queued' ? 'Remove from queue' : 'Stop all'" icon="pi pi-stop" severity="danger" size="small" [outlined]="confirmStop() !== 0" [loading]="isBusy(0, 'stop')" (onClick)="stop()" />
+        } @else {
+          <p-button label="Open results and reports" icon="pi pi-file" size="small" [routerLink]="['/run', current.id]" />
+        }
+      </div>
+    </section>
+
+    @if (current.runMetadata?.holding && live()) { <p class="notice"><i class="pi pi-pause-circle"></i> The run is paused. No further script starts until you choose Continue all.</p> }
+
+    @if (lanes().length) {
+      <section class="lanes" aria-label="Browsers">
+        @for (lane of lanes(); track lane.scriptId) {
+          <article class="lane" [class.paused]="lane.status === 'paused'">
+            <header>
+              <small>Browser {{ lane.browser }} · {{ elapsed(lane.startedAt) }}</small>
+              <p-tag [value]="laneLabel(lane)" [severity]="severity(lane.status)" />
+            </header>
+            <h2 [title]="lane.name">{{ lane.name }}</h2>
+            @if (lane.checkpoint?.step) {
+              <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" [attr.aria-valuenow]="percent(lane)" [attr.aria-label]="'Progress of ' + lane.name"><span [style.width.%]="percent(lane)"></span></div>
+              <p class="step">Step {{ lane.checkpoint?.step }} of {{ lane.checkpoint?.total }} · {{ lane.checkpoint?.name }}</p>
+            } @else { <p class="step">Opening the browser</p> }
+            <div class="log" #log tabindex="0" [attr.aria-label]="'Latest output of ' + lane.name">
+              @for (line of logs()[lane.scriptId] || []; track line.id) { <div [class.bad]="line.level === 'ERROR'" [class.warn]="line.level === 'WARN'">{{ line.message }}</div> }
+              @empty { <div>No output yet</div> }
+            </div>
+            <footer>
+              @if (lane.status === 'paused') {
+                <p-button label="Edit YAML / JSON" icon="pi pi-file-edit" size="small" (onClick)="editing.set(lane.scriptId)" />
+                <p-button label="Continue" icon="pi pi-play" severity="success" size="small" [loading]="isBusy(lane.scriptId, 'resume')" (onClick)="resume(lane.scriptId)" />
+              } @else {
+                <p-button label="Pause to edit" icon="pi pi-pause" severity="secondary" size="small" [outlined]="true" [disabled]="lane.status !== 'running' || !lane.pauseSupported" [loading]="isBusy(lane.scriptId, 'pause')" (onClick)="pause(lane.scriptId)" />
+              }
+              <p-button [label]="confirmStop() === lane.scriptId ? 'Click again to stop' : 'Stop'" icon="pi pi-stop" severity="danger" size="small" [outlined]="confirmStop() !== lane.scriptId" [disabled]="lane.status === 'stopping'" [loading]="isBusy(lane.scriptId, 'stop')" (onClick)="stop(lane.scriptId)" />
+            </footer>
+          </article>
+        }
+      </section>
+    } @else if (current.status === 'queued') {
+      <p class="notice"><i class="pi pi-clock"></i> This run starts by itself when the runs ahead of it finish.</p>
+    }
+
+    <div class="lists">
+      @if (waiting().length) {
+        <section>
+          <h3>Waiting <small>{{ waiting().length }}</small></h3>
+          <ul>
+            @for (result of waiting(); track result.scriptId) { <li><span>{{ result.scriptName }}</span></li> }
+          </ul>
+        </section>
+      }
+      @if (finished().length) {
+        <section>
+          <h3>Finished <small>{{ finished().length }}</small></h3>
+          <ul>
+            @for (result of finished(); track result.scriptId) {
+              <li>
+                <span>{{ result.scriptName }}@if (result.errorMessage) { <small>{{ result.errorMessage }}</small> }</span>
+                <small>{{ duration(result.durationMs) }}</small>
+                <p-tag [value]="result.status | titlecase" [severity]="severity(result.status)" />
+              </li>
+            }
+          </ul>
+        </section>
+      }
+    </div>
+  } @else {
+    <div class="empty">
+      <i class="pi pi-th-large"></i>
+      <h2>Nothing is running</h2>
+      <p>Select two or more scripts, choose how many browsers to use, and watch them here.</p>
+      <p-button label="Choose scripts" icon="pi pi-bolt" routerLink="/runner" />
+    </div>
+  }
+</div>
+
+@if (editedLane(); as lane) {
+  <app-live-editor [runId]="run()!.id" [lane]="lane" [others]="otherLanes()" (closed)="editing.set(null)" (continued)="editorContinued()" />
+}

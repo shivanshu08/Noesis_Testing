@@ -30,7 +30,6 @@ import java.net.http.HttpResponse;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import jakarta.activation.DataHandler;
-import jakarta.activation.FileDataSource;
 import jakarta.mail.Authenticator;
 import jakarta.mail.Message;
 import jakarta.mail.MessagingException;
@@ -160,7 +159,9 @@ class ExecutionSupportFeature extends UserManagementFeature {
       if ("unreachable".equals(environmentCheck.get("status")) || "unhealthy".equals(environmentCheck.get("status")))
         throw new ApiException(422,"The selected tenant is unavailable. Check the target and try again.");
       Map<String,Object> options=Map.of("mode",mode,"target",target,"headless",!Boolean.FALSE.equals(request.get("headless")),
-          "continueOnFailure",Boolean.TRUE.equals(request.get("continueOnFailure")));
+          "continueOnFailure",Boolean.TRUE.equals(request.get("continueOnFailure")),
+          "parallel",Math.max(1,Math.min(maxParallel(),Math.min(scripts.size(),intValue(request.get("parallel"),1)))));
+      var resultMail=resultMail(request.get("resultMail"));
       Map<String,Object> metadata=new LinkedHashMap<>(options);
       var revisions = new LinkedHashMap<String,Object>();
       var changedFiles = new ArrayList<Map<String,Object>>();
@@ -207,12 +208,12 @@ class ExecutionSupportFeature extends UserManagementFeature {
       int id;
       try(var c=db.connection()) {
         c.setAutoCommit(false);
-        try(var insert=c.prepareStatement("INSERT INTO execution_runs(run_name,run_type,status,total_scripts,environment,run_metadata,triggered_by,suite_id) VALUES(?,?::run_type,'queued',?,?,?::jsonb,?,?) RETURNING id");
+        try(var insert=c.prepareStatement("INSERT INTO execution_runs(run_name,run_type,status,total_scripts,environment,run_metadata,triggered_by,suite_id,result_mail) VALUES(?,?::run_type,'queued',?,?,?::jsonb,?,?,?::jsonb) RETURNING id");
             var result=c.prepareStatement("INSERT INTO execution_results(run_id,script_id,status) VALUES(?,?,'queued')");
             var count=c.prepareStatement("UPDATE users SET run_count=COALESCE(run_count,0)+1 WHERE id=?")) {
           insert.setString(1,name); insert.setString(2,suiteId>0?"suite":scripts.size()==1?"single":"custom"); insert.setInt(3,scripts.size());
           insert.setString(4,str(request.getOrDefault("environment","local"))); insert.setString(5,json(metadata)); insert.setInt(6,userId);
-          insert.setObject(7,suiteId>0?suiteId:null);
+          insert.setObject(7,suiteId>0?suiteId:null); insert.setString(8,json(resultMail));
           try(var r=insert.executeQuery()){r.next();id=r.getInt(1);}
           for(var script:scripts){
             int scriptId=intValue(script.get("id"),0);
@@ -229,13 +230,18 @@ class ExecutionSupportFeature extends UserManagementFeature {
     }
   }
 
+  /** How many browsers one run may use at the same time on this server. */
+  protected int maxParallel() {
+    return Math.max(1,Math.min(16,env.intValue("EXECUTION_MAX_PARALLEL",4)));
+  }
+
   protected boolean runQueueFull() {
     synchronized(playwrightControls) {
       return !playwrightControls.isEmpty() && playwrightQueue.size()>=Math.max(0,env.intValue("EXECUTION_QUEUE_LIMIT",20));
     }
   }
 
-  /** One browser run is active at a time. Called when a run is added, when one ends, and by the scheduler. */
+  /** One run is active at a time, with one or more browsers. Called when a run is added, when one ends, and by the scheduler. */
   protected void startNextQueuedRun() {
     synchronized(playwrightControls) {
       while(!shuttingDown && playwrightControls.isEmpty() && !playwrightQueue.isEmpty()) {
@@ -319,6 +325,13 @@ class ExecutionSupportFeature extends UserManagementFeature {
         WHERE er.run_id = ?
         ORDER BY er.id
         """, runId);
+  }
+
+  protected void logExecution(int runId, int scriptId, String severity, String detail) throws SQLException {
+    db.update("""
+        INSERT INTO execution_logs (run_id, result_id, log_level, message, detailed_description, source_component, timestamp)
+        VALUES (?, (SELECT id FROM execution_results WHERE run_id = ? AND script_id = ? LIMIT 1), ?::log_level, ?, ?, 'playwright-runner', NOW())
+        """, runId, runId, scriptId, severity, trim(detail, 4000), detail);
   }
 
   protected void logExecution(int runId, String severity, String detail) throws SQLException {
@@ -706,10 +719,84 @@ class ExecutionSupportFeature extends UserManagementFeature {
     if (!source.toAbsolutePath().normalize().equals(stored.toAbsolutePath().normalize())) {
       Files.copy(source, stored, StandardCopyOption.REPLACE_EXISTING);
     }
+    storeArtifact(runId, scriptId, type, fileName, stored, mimeType(stored));
+  }
+
+  protected void ensureExecutionStorage() throws SQLException {
+    db.update("ALTER TABLE execution_runs ADD COLUMN IF NOT EXISTS result_mail JSONB");
     db.update("""
+        CREATE TABLE IF NOT EXISTS execution_artifact_contents (
+            artifact_id INT PRIMARY KEY REFERENCES execution_artifacts(id) ON DELETE CASCADE,
+            content BYTEA NOT NULL,
+            sha256 CHAR(64) NOT NULL,
+            stored_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """);
+  }
+
+  /** Larger files stay on disk only, so that one oversized trace cannot fill the database. */
+  private long maxStoredReportBytes() {
+    return Math.max(0, env.intValue("REPORT_DB_MAX_MB", 50)) * 1024L * 1024L;
+  }
+
+  /** Saves a report in the database. The file on disk remains as a copy. */
+  protected int storeArtifact(int runId, Object scriptId, String type, String fileName, Path file, String mime) throws IOException, SQLException {
+    var row = db.one("""
         INSERT INTO execution_artifacts (run_id, script_id, artifact_type, file_name, stored_path, file_size_bytes, mime_type)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-        """, runId, scriptId, type, fileName, stored.toString(), Files.size(stored), mimeType(stored));
+        VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id
+        """, runId, scriptId, type, fileName, file.toString(), Files.size(file), mime);
+    int id = intValue(row.get("id"), 0);
+    try {
+      if (!storeArtifactContent(id, file))
+        logExecution(runId, "WARN", fileName + " is larger than REPORT_DB_MAX_MB and was kept on disk only.");
+    } catch (IOException | SQLException e) {
+      logExecution(runId, "WARN", "Could not save " + fileName + " in the database: " + e.getMessage());
+    }
+    return id;
+  }
+
+  private boolean storeArtifactContent(int artifactId, Path file) throws IOException, SQLException {
+    if (Files.size(file) > maxStoredReportBytes()) return false;
+    byte[] content = Files.readAllBytes(file);
+    db.update("INSERT INTO execution_artifact_contents (artifact_id, content, sha256) VALUES (?, ?, ?) ON CONFLICT (artifact_id) DO NOTHING",
+        artifactId, content, java.util.HexFormat.of().formatHex(sha256(content)));
+    return true;
+  }
+
+  private byte[] sha256(byte[] content) {
+    try { return java.security.MessageDigest.getInstance("SHA-256").digest(content); }
+    catch (java.security.NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
+  }
+
+  /** The report from the database, or from disk when it was too large to store. */
+  protected byte[] artifactContent(Map<String, Object> artifact) throws IOException, SQLException {
+    var stored = db.one("SELECT content FROM execution_artifact_contents WHERE artifact_id = ?", artifact.get("id"));
+    if (stored != null) return (byte[]) stored.get("content");
+    Path file = Path.of(str(artifact.get("storedPath")));
+    if (!Files.isRegularFile(file)) throw new ApiException(404, "Artifact file not found on disk.");
+    return Files.readAllBytes(file);
+  }
+
+  /** Copies reports from before they were kept in the database, while their files still exist. */
+  protected void storeExistingReports() {
+    int before = Integer.MAX_VALUE;
+    try {
+      while (!shuttingDown) {
+        var batch = db.rows("""
+            SELECT a.id, a.stored_path FROM execution_artifacts a
+            WHERE a.id < ? AND NOT EXISTS (SELECT 1 FROM execution_artifact_contents c WHERE c.artifact_id = a.id)
+            ORDER BY a.id DESC LIMIT 100
+            """, before);
+        if (batch.isEmpty()) return;
+        for (var artifact : batch) {
+          before = intValue(artifact.get("id"), 0);
+          Path file = Path.of(str(artifact.get("storedPath")));
+          if (Files.isRegularFile(file)) storeArtifactContent(before, file);
+        }
+      }
+    } catch (Exception e) {
+      System.err.println("Could not copy existing reports to the database: " + e.getMessage());
+    }
   }
 
   protected void publishRunArtifactsToGit(int runId) {
@@ -954,10 +1041,13 @@ class ExecutionSupportFeature extends UserManagementFeature {
     multipart.addBodyPart(body);
 
     for (Map<String, Object> artifact : artifacts) {
-      Path path = Path.of(str(artifact.get("storedPath")));
-      if (!Files.exists(path)) throw new MessagingException("Artifact file not found on disk: " + artifact.get("fileName"));
       MimeBodyPart attachment = new MimeBodyPart();
-      attachment.setDataHandler(new DataHandler(new FileDataSource(path.toFile())));
+      try {
+        attachment.setDataHandler(new DataHandler(new jakarta.mail.util.ByteArrayDataSource(artifactContent(artifact),
+            firstNonBlank(str(artifact.get("mimeType")), "application/octet-stream"))));
+      } catch (IOException | SQLException e) {
+        throw new MessagingException("Could not read " + artifact.get("fileName"), e);
+      }
       attachment.setFileName(str(artifact.get("fileName")));
       multipart.addBodyPart(attachment);
     }
@@ -985,12 +1075,43 @@ class ExecutionSupportFeature extends UserManagementFeature {
         && !env.value("MAIL_FROM", env.value("SMTP_USER", "")).isBlank();
   }
 
+  private static final Set<String> MAIL_OCCASIONS = Set.of("always", "failed", "passed", "never");
+  private static final long MAIL_ATTACHMENT_LIMIT = 15L * 1024 * 1024;
+
+  /** Checks who should receive a result. Null means that nobody chose, so the server default applies. */
+  protected Map<String, Object> resultMail(Object value) {
+    if (!(value instanceof Map<?, ?> choice)) return null;
+    String when = str(choice.get("when"));
+    if (!MAIL_OCCASIONS.contains(when)) throw new ApiException(400, "Choose when the result email is sent.");
+    List<String> recipients = stringList(choice.get("recipients")).stream().map(this::normalizeEmail).distinct().toList();
+    if (!"never".equals(when)) {
+      if (recipients.isEmpty()) throw new ApiException(400, "Add at least one email address for the result.");
+      if (recipients.size() > 25) throw new ApiException(400, "A result can be sent to 25 addresses at most.");
+      for (String recipient : recipients)
+        if (!validEmail(recipient)) throw new ApiException(400, "This email address is not valid: " + recipient);
+    }
+    return Map.of("when", when, "recipients", recipients, "attachReports", Boolean.TRUE.equals(choice.get("attachReports")));
+  }
+
+  private List<String> defaultMailRecipients(int triggeredBy) throws SQLException {
+    return db.rows("""
+        SELECT DISTINCT u.email
+        FROM users u
+        WHERE u.is_active = TRUE
+          AND u.email IS NOT NULL
+          AND u.email <> ''
+          AND (u.id = ? OR %s IN ('admin', 'tester'))
+        """.formatted(TEST_AUTOMATION_ROLE), triggeredBy).stream()
+        .map(row -> normalizeEmail(str(row.get("email"))))
+        .filter(this::validEmail)
+        .distinct()
+        .toList();
+  }
+
   protected void sendExecutionCompletionMail(int runId, String runName, String status, ResultSummary summary, String errorMessage) {
+    Map<String, Object> choice = null;
+    int triggeredBy = 0;
     try {
-      if (!mailConfigured()) {
-        logExecution(runId, "INFO", "Execution email notification skipped because mail is disabled or SMTP is not configured.");
-        return;
-      }
       Map<String, Object> run = db.one("""
           SELECT er.*, u.full_name AS triggered_by_name
           FROM execution_runs er
@@ -998,35 +1119,81 @@ class ExecutionSupportFeature extends UserManagementFeature {
           WHERE er.id = ?
           """, runId);
       if (run == null) return;
-      int triggeredBy = intValue(run.get("triggeredBy"), 0);
-      List<String> recipients = db.rows("""
-          SELECT DISTINCT u.email
-          FROM users u
-          WHERE u.is_active = TRUE
-            AND u.email IS NOT NULL
-            AND u.email <> ''
-            AND (u.id = ? OR %s IN ('admin', 'tester'))
-          """.formatted(TEST_AUTOMATION_ROLE), triggeredBy).stream()
-          .map(row -> normalizeEmail(str(row.get("email"))))
-          .filter(this::validEmail)
-          .distinct()
-          .toList();
+      triggeredBy = intValue(run.get("triggeredBy"), 0);
+      choice = resultMail(run.get("resultMail"));
+      String finalStatus = status == null ? "failed" : status;
+      boolean passed = "passed".equals(finalStatus);
+      if (choice != null && !"always".equals(choice.get("when")) && !(passed ? "passed" : "failed").equals(choice.get("when"))) {
+        logExecution(runId, "INFO", "No result email: this run sends one " + ("never".equals(choice.get("when")) ? "never" : "only when it " + (passed ? "fails" : "passes")) + ".");
+        return;
+      }
+      if (!mailConfigured()) {
+        logExecution(runId, "INFO", "Execution email notification skipped because mail is disabled or SMTP is not configured.");
+        if (choice != null) notifyMailProblem(triggeredBy, runId, runName, "Email is not set up on the server.");
+        return;
+      }
+      List<String> recipients = choice == null ? defaultMailRecipients(triggeredBy) : stringList(choice.get("recipients"));
       if (recipients.isEmpty()) {
         logExecution(runId, "WARN", "Execution email notification skipped: no admin/tester recipient emails found.");
         return;
       }
-      String finalStatus = status == null ? "failed" : status;
-      String subject = "[Noesis] Script execution " + ("passed".equals(finalStatus) ? "PASSED" : "FAILED") + ": " + runName;
+      String subject = "[Noesis] Script execution " + (passed ? "PASSED" : "FAILED") + ": " + runName;
       String runUrl = env.value("APP_BASE_URL", "").isBlank() ? "" : env.value("APP_BASE_URL", "").replaceAll("/+$", "") + "/run/" + runId;
       String triggeredByName = str(run.get("triggeredByName")).isBlank() ? "User " + triggeredBy : str(run.get("triggeredByName"));
       String html = runCompletionEmailHtml(runId, runName, finalStatus, str(run.getOrDefault("environment", "local")), triggeredByName,
           str(run.get("startedAt")), str(run.get("completedAt")), formatDuration(run.get("durationMs")),
-          intValue(run.get("totalScripts"), summary.total()), summary, errorMessage, runUrl);
-      sendMail(recipients, subject, html, List.of());
+          intValue(run.get("totalScripts"), summary.total()), summary, scriptResultRows(runId), errorMessage, runUrl);
+      sendMail(recipients, subject, html, choice != null && Boolean.TRUE.equals(choice.get("attachReports")) ? mailedReports(runId) : List.of());
       logExecution(runId, "INFO", "Execution email notification sent to " + recipients.size() + " recipient(s).");
     } catch (Exception e) {
       try { logExecution(runId, "WARN", "Execution email notification failed: " + e.getMessage()); } catch (Exception ignored) {}
+      if (choice != null) notifyMailProblem(triggeredBy, runId, runName, "The mail server refused it. The run log has the reason.");
     }
+  }
+
+  private void notifyMailProblem(int userId, int runId, String runName, String reason) {
+    notifyUser(userId, "warn", "Result email not sent", runName + ": " + reason, "pi pi-envelope", "Test Run", "/run/" + runId);
+  }
+
+  /** The PDF report of each script, or its HTML report when there is no PDF, up to a size that mail servers accept. */
+  private List<Map<String, Object>> mailedReports(int runId) throws SQLException {
+    var reports = db.rows("""
+        SELECT DISTINCT ON (script_id) * FROM execution_artifacts
+        WHERE run_id = ? AND artifact_type IN ('pdf', 'html') ORDER BY script_id, artifact_type DESC, id
+        """, runId);
+    var attached = new ArrayList<Map<String, Object>>();
+    long size = 0;
+    for (var report : reports) {
+      size += ((Number) report.get("fileSizeBytes")).longValue();
+      if (size > MAIL_ATTACHMENT_LIMIT) {
+        logExecution(runId, "WARN", "Only " + attached.size() + " of " + reports.size() + " reports fit in the result email. The others are in Run Detail.");
+        break;
+      }
+      attached.add(report);
+    }
+    return attached;
+  }
+
+  private String scriptResultRows(int runId) throws SQLException {
+    var rows = new StringBuilder();
+    for (var result : db.rows("""
+        SELECT s.name, r.status::text AS status, r.duration_ms, r.error_message
+        FROM execution_results r JOIN scripts s ON s.id = r.script_id WHERE r.run_id = ? ORDER BY r.id LIMIT 200
+        """, runId)) {
+      String status = str(result.get("status"));
+      String color = switch (status) { case "passed" -> "#047857"; case "skipped" -> "#6b7280"; default -> "#be123c"; };
+      String error = str(result.get("errorMessage"));
+      rows.append("""
+          <tr>
+            <td style="padding:10px 16px;border-top:1px solid #f1f5f9;color:#111827;font-size:13px">%s%s</td>
+            <td style="padding:10px 16px;border-top:1px solid #f1f5f9;color:%s;font-size:13px;font-weight:700">%s</td>
+            <td style="padding:10px 16px;border-top:1px solid #f1f5f9;color:#4b5563;font-size:13px;white-space:nowrap">%s</td>
+          </tr>
+          """.formatted(htmlEscape(str(result.get("name"))),
+          error.isBlank() ? "" : "<div style=\"color:#6b7280;font-size:12px;line-height:1.5;margin-top:3px\">" + htmlEscape(trim(error, 300)) + "</div>",
+          color, status.toUpperCase(Locale.ROOT), formatDuration(result.get("durationMs"))));
+    }
+    return rows.toString();
   }
 
   @SuppressWarnings("unchecked")
@@ -1245,7 +1412,7 @@ class ExecutionSupportFeature extends UserManagementFeature {
   }
 
   protected String runCompletionEmailHtml(int runId, String runName, String status, String environment, String triggeredBy,
-      String startedAt, String completedAt, String duration, int totalScripts, ResultSummary summary, String errorMessage, String runUrl) {
+      String startedAt, String completedAt, String duration, int totalScripts, ResultSummary summary, String scriptRows, String errorMessage, String runUrl) {
     boolean passed = "passed".equals(status);
     String normalizedStatus = status == null || status.isBlank() ? "failed" : status.toLowerCase(Locale.ROOT);
     String statusLabel = normalizedStatus.toUpperCase(Locale.ROOT);
@@ -1254,7 +1421,7 @@ class ExecutionSupportFeature extends UserManagementFeature {
     String accent = passed ? "#059669" : "#dc2626";
     String intro = passed
         ? "Execution completed successfully. No failures or errors were reported."
-        : "Execution completed with failures or errors. Please review the run details and attached artifacts.";
+        : "Execution completed with failures or errors. Please review the run details.";
     int failedTotal = summary.failed + summary.errors;
     int displayTotal = Math.max(totalScripts, summary.total());
     int passRate = displayTotal <= 0 ? 0 : Math.max(0, Math.min(100, Math.round((summary.passed * 100f) / displayTotal)));
@@ -1264,6 +1431,16 @@ class ExecutionSupportFeature extends UserManagementFeature {
     String safeStartedAt = htmlEscape(formatEmailDate(startedAt));
     String safeCompletedAt = htmlEscape(formatEmailDate(completedAt));
     String safeDuration = htmlEscape(duration == null || duration.isBlank() ? "N/A" : duration);
+    String scriptPanel = scriptRows.isBlank() ? "" : """
+              <tr>
+                <td style="padding:0 28px 22px 28px">
+                  <table role="presentation" width="100%%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;border:1px solid #e5e7eb">
+                    <tr><td colspan="3" style="padding:12px 16px;background:#f9fafb;color:#111827;font-size:14px;font-weight:700">Scripts</td></tr>
+                    %s
+                  </table>
+                </td>
+              </tr>
+        """.formatted(scriptRows);
     String errorPanel = errorMessage == null || errorMessage.isBlank() ? "" : """
               <tr>
                 <td style="padding:0 28px 22px 28px">
@@ -1399,7 +1576,7 @@ class ExecutionSupportFeature extends UserManagementFeature {
         """.formatted(htmlEscape(intro), accent, statusBg, statusColor, statusColor, htmlEscape(statusLabel),
         safeRunName, htmlEscape(intro), displayTotal, summary.passed, failedTotal, passRate,
         safeRunName, runId, safeEnvironment, safeTriggeredBy, safeStartedAt, safeCompletedAt, safeDuration,
-        summary.skipped, errorPanel, link);
+        summary.skipped, scriptPanel + errorPanel, link);
   }
 
   static boolean cronField(int value, String field) {

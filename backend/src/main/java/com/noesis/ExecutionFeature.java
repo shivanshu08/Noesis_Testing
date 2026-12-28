@@ -129,7 +129,7 @@ class ExecutionFeature extends SuiteManagementFeature {
 
   private RetryPlan retryPlan(Auth auth, int sourceId) throws IOException, SQLException {
     edit(auth);
-    var source = db.one("SELECT run_name, status, run_metadata, environment FROM execution_runs WHERE id=?", sourceId);
+    var source = db.one("SELECT run_name, status, run_metadata, environment, result_mail FROM execution_runs WHERE id=?", sourceId);
     if (source == null) throw new ApiException(404, "Original run not found.");
     if (!Set.of("failed", "error", "stopped").contains(str(source.get("status"))))
       throw new ApiException(409, "Retry is available after a run ends with failed scenarios.");
@@ -152,10 +152,11 @@ class ExecutionFeature extends SuiteManagementFeature {
     String profile = metadata.path("planProfile").asText("configured");
     var plan = checkedPlan(auth, retryIds, profile);
     var scripts = scriptsForExecution(plan.orderedScriptIds);
-    var options = Map.<String,Object>of(
+    var options = new LinkedHashMap<>(Map.<String,Object>of(
         "mode", metadata.path("mode").asText("postExecution"), "target", metadata.path("target").asText(""),
         "headless", metadata.path("headless").asBoolean(true), "continueOnFailure", metadata.path("continueOnFailure").asBoolean(false),
-        "environment", str(source.get("environment")));
+        "environment", str(source.get("environment")), "parallel", metadata.path("parallel").asInt(1)));
+    if (source.get("resultMail") != null) options.put("resultMail", source.get("resultMail"));
     Path root = automationWorkspace().toRealPath();
     List<Map<String,Object>> rows = new ArrayList<>();
     List<String> revisions = new ArrayList<>();
@@ -206,6 +207,19 @@ class ExecutionFeature extends SuiteManagementFeature {
     return ordered;
   }
 
+  /** What the run and schedule dialogs may offer on this server. */
+  protected void executionOptions(HttpExchange ex, Auth auth) throws IOException, SQLException {
+    edit(auth);
+    var people = db.rows("""
+        SELECT u.full_name AS name, u.email FROM users u
+        WHERE u.is_active AND u.email <> '' AND ('test-automation' = ANY(u.platform_access)
+          OR EXISTS (SELECT 1 FROM platform_entitlements e WHERE e.user_id = u.id AND e.platform_id = 'test-automation'
+            AND (e.expires_at IS NULL OR e.expires_at > NOW())))
+        ORDER BY u.full_name
+        """).stream().filter(person -> validEmail(str(person.get("email")))).toList();
+    send(ex, 200, Map.of("maxParallel", maxParallel(), "mailEnabled", mailConfigured(), "people", people));
+  }
+
   private void controlRun(HttpExchange ex, Auth auth, int id, String operation) throws IOException, SQLException {
     edit(auth);
     if("tester".equals(auth.role)) {
@@ -213,6 +227,8 @@ class ExecutionFeature extends SuiteManagementFeature {
           .map(r->intValue(r.get("scriptId"),0)).toList();
       if(scripts.isEmpty()||!hasAssignedScripts(auth.userId,scripts)) throw new ApiException(403,"Run includes unassigned scenarios.");
     }
+    var request=body(ex);
+    int scriptId=intValue(request.get("scriptId"),0);
     synchronized(playwrightControls) {
       var run=playwrightControls.get(id);
       var waiting=playwrightQueue.get(id);
@@ -228,9 +244,9 @@ class ExecutionFeature extends SuiteManagementFeature {
       String detail;
       try {
         detail=switch(operation) {
-          case "stop" -> {run.stop();yield "Stopping the active execution.";}
-          case "pause" -> {run.pause();yield "Pause requested at the next top-level step.";}
-          case "resume" -> {run.resume();yield "Execution resumed from the pending step.";}
+          case "stop" -> {run.stop(scriptId);yield scriptId>0?"Stopping this script.":"Stopping the active execution.";}
+          case "pause" -> {run.pause(scriptId);yield "Pause requested at the next top-level step.";}
+          case "resume" -> {run.resume(scriptId,Boolean.TRUE.equals(request.get("keepLoadedData")));yield "Execution resumed from the pending step.";}
           case "validate" -> {run.validateCurrent();yield "Pending YAML correction is valid.";}
           default -> throw new IllegalArgumentException("Unknown control operation");
         };
@@ -305,6 +321,7 @@ class ExecutionFeature extends SuiteManagementFeature {
     Map<String, Object> run = db.one("SELECT er.*, u.full_name AS triggered_by_name FROM execution_runs er LEFT JOIN users u ON er.triggered_by = u.id WHERE er.id = ?", id);
     if (run == null) throw new ApiException(404, "Run not found.");
     requireRunAccess(auth, id);
+    if ("viewer".equals(auth.role)) run.remove("resultMail");
     List<Map<String, Object>> results = db.rows("""
         SELECT eres.*, s.name AS script_name, s.class_name, prerequisite.name AS blocked_by_name
         FROM execution_results eres JOIN scripts s ON eres.script_id = s.id
@@ -478,15 +495,22 @@ class ExecutionFeature extends SuiteManagementFeature {
     send(ex, 200, Map.of("totalScripts", totalScripts, "totalRuns", totalRuns, "recentRuns", recentRuns, "passRate", passRate, "runningCount", running, "recentHistory", recentHistory, "categoryStats", categoryStats,"scenarioAttention",attention));
   }
 
-  protected void executionLogs(HttpExchange ex, Auth auth, int runId) throws IOException, SQLException {
+  protected void executionLogs(HttpExchange ex, Auth auth, int runId, Map<String, String> q) throws IOException, SQLException {
     requireRunAccess(auth, runId);
-    send(ex, 200, db.rows("SELECT id, run_id, log_level AS level, message, timestamp FROM execution_logs WHERE run_id = ? ORDER BY timestamp ASC, id ASC", runId));
+    send(ex, 200, db.rows("""
+        SELECT l.id, l.run_id, r.script_id, l.log_level AS level, l.message, l.timestamp
+        FROM execution_logs l LEFT JOIN execution_results r ON r.id = l.result_id
+        WHERE l.run_id = ? AND l.id > ? ORDER BY l.timestamp ASC, l.id ASC
+        """, runId, intValue(q.get("after"), 0)));
   }
 
   protected void artifacts(HttpExchange ex, Auth auth, int runId) throws IOException, SQLException {
     requireRunAccess(auth, runId);
     if(db.one("SELECT id FROM execution_runs WHERE id=? AND run_metadata->>'engine'='playwright'",runId)!=null) {
-      String sql = "SELECT id, run_id, script_id, artifact_type, file_name, file_size_bytes, mime_type, created_at FROM execution_artifacts WHERE run_id=?";
+      String sql = """
+          SELECT id, run_id, script_id, artifact_type, file_name, file_size_bytes, mime_type, created_at,
+            EXISTS(SELECT 1 FROM execution_artifact_contents c WHERE c.artifact_id = execution_artifacts.id) AS stored_in_database
+          FROM execution_artifacts WHERE run_id=?""";
       var rows = "tester".equals(auth.role)
           ? db.rows(sql + " AND script_id IN (SELECT script_id FROM script_assignments WHERE user_id=?) ORDER BY script_id,id", runId, auth.userId)
           : db.rows(sql + " ORDER BY script_id,id", runId);
@@ -651,10 +675,9 @@ class ExecutionFeature extends SuiteManagementFeature {
 
   protected void artifactDownload(HttpExchange ex, Auth auth, int id) throws IOException, SQLException {
     var artifact = readableArtifact(auth, id);
-    Path path = Path.of(str(artifact.get("storedPath")));
     String filename = str(artifact.get("fileName")).replaceAll("[\\r\\n\"]", "_");
     ex.getResponseHeaders().set("Content-Disposition", "attachment; filename=\"" + filename + "\"");
-    serveTraceFile(ex, path, firstNonBlank(str(artifact.get("mimeType")), "application/octet-stream"));
+    serveContent(ex, artifactContent(artifact), firstNonBlank(str(artifact.get("mimeType")), "application/octet-stream"));
   }
 
   protected void openTrace(HttpExchange ex, Auth auth, int id) throws IOException, SQLException {
@@ -687,11 +710,7 @@ class ExecutionFeature extends SuiteManagementFeature {
         throw new ApiException(403, "You do not have access to Test Automation.");
       var artifact = readableArtifact(ticket.auth, ticket.artifactId);
       if (!"trace".equals(artifact.get("artifactType"))) throw new ApiException(404, "Trace not found.");
-      Path file = Path.of(str(artifact.get("storedPath")));
-      if (!Files.isRegularFile(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)
-          || !file.toRealPath().startsWith(playwrightReports(intValue(artifact.get("runId"), 0)).toRealPath()))
-        throw new ApiException(404, "Trace file not found.");
-      serveTraceFile(ex, file, "application/zip");
+      serveContent(ex, artifactContent(artifact), "application/zip");
       return;
     }
     if (!resource.matches("(?:assets/)?[A-Za-z0-9_.-]+\\.(?:html|js|css|svg|png|ttf|woff2?|webmanifest)"))
@@ -709,18 +728,17 @@ class ExecutionFeature extends SuiteManagementFeature {
       case "webmanifest" -> "application/manifest+json";
       default -> "application/octet-stream";
     };
-    serveTraceFile(ex, file, contentType);
+    serveContent(ex, Files.readAllBytes(file), contentType);
   }
 
-  private void serveTraceFile(HttpExchange ex, Path path, String mime) throws IOException {
-    if (!Files.isRegularFile(path)) throw new ApiException(404, "Artifact file not found on disk.");
+  private void serveContent(HttpExchange ex, byte[] content, String mime) throws IOException {
     var headers = ex.getResponseHeaders();
     headers.set("Content-Type", mime);
     headers.set("Cache-Control", "no-store");
     headers.set("Referrer-Policy", "no-referrer");
     headers.set("X-Content-Type-Options", "nosniff");
-    ex.sendResponseHeaders(200, Files.size(path));
-    try (var response = ex.getResponseBody()) { Files.copy(path, response); }
+    ex.sendResponseHeaders(200, content.length == 0 ? -1 : content.length);
+    try (var response = ex.getResponseBody()) { response.write(content); }
   }
 
   protected void mailArtifacts(HttpExchange ex, Auth auth) throws IOException, SQLException {
@@ -787,8 +805,16 @@ class ExecutionFeature extends SuiteManagementFeature {
     }
     boolean oneTime = Boolean.TRUE.equals(b.getOrDefault("isOneTime", false));
     Object nextRunAt = nextRunAt(str(b.get("cronExpression")), oneTime);
+    var options = new LinkedHashMap<String, Object>();
+    options.put("mode", str(b.getOrDefault("mode", "postExecution")));
+    options.put("target", str(b.get("target")));
+    options.put("headless", !Boolean.FALSE.equals(b.get("headless")));
+    options.put("continueOnFailure", Boolean.TRUE.equals(b.get("continueOnFailure")));
+    options.put("parallel", Math.max(1, Math.min(maxParallel(), intValue(b.get("parallel"), 1))));
+    var resultMail = resultMail(b.get("resultMail"));
+    if (resultMail != null) options.put("resultMail", resultMail);
     Map<String, Object> created = db.one("INSERT INTO scheduled_runs (name, suite_id, script_ids, cron_expression, environment, description, is_one_time, next_run_at, created_by, playwright_options) VALUES (?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?, ?::jsonb) RETURNING *",
-        str(b.get("name")).trim(), suiteId > 0 ? suiteId : null, scriptIds.isEmpty() ? null : json(scriptIds), b.get("cronExpression"), b.getOrDefault("environment", "local"), b.get("description"), oneTime, nextRunAt, auth.userId, json(Map.of("mode",str(b.getOrDefault("mode","postExecution")), "target",str(b.get("target")), "headless",!Boolean.FALSE.equals(b.get("headless")), "continueOnFailure",Boolean.TRUE.equals(b.get("continueOnFailure")))));
+        str(b.get("name")).trim(), suiteId > 0 ? suiteId : null, scriptIds.isEmpty() ? null : json(scriptIds), b.get("cronExpression"), b.getOrDefault("environment", "local"), b.get("description"), oneTime, nextRunAt, auth.userId, json(options));
     send(ex, 201, created);
   }
 

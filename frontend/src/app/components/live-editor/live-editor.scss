@@ -1,0 +1,121 @@
+.editor {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.where {
+  display: flex;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--noesis-bg);
+  color: var(--noesis-text-secondary);
+  line-height: 1.5;
+
+  i {
+    margin-top: 3px;
+    color: var(--noesis-info);
+  }
+
+  strong {
+    color: var(--noesis-text);
+  }
+}
+
+.files {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 2px;
+
+  button {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 7px;
+    height: 34px;
+    padding: 0 12px;
+    border: 1px solid var(--noesis-border);
+    border-radius: 6px;
+    background: transparent;
+    color: var(--noesis-text);
+    cursor: pointer;
+  }
+
+  button.active {
+    border-color: var(--noesis-primary);
+    box-shadow: inset 0 0 0 1px var(--noesis-primary);
+  }
+
+  button:focus-visible {
+    outline: 2px solid var(--noesis-primary);
+    outline-offset: 1px;
+  }
+
+  b {
+    color: var(--noesis-warning);
+    font-size: 1.2rem;
+    line-height: 1;
+  }
+}
+
+.kind {
+  color: var(--noesis-text-secondary);
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+textarea,
+.wait {
+  width: 100%;
+  height: min(46vh, 440px);
+}
+
+textarea {
+  padding: 12px;
+  border: 1px solid var(--noesis-border);
+  border-radius: 8px;
+  background: var(--noesis-bg);
+  color: var(--noesis-text);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.55;
+  tab-size: 2;
+  resize: vertical;
+
+  &:focus-visible {
+    outline: 2px solid var(--noesis-primary);
+  }
+}
+
+.wait {
+  display: grid;
+  place-content: center;
+  grid-auto-flow: column;
+  gap: 8px;
+  color: var(--noesis-text-secondary);
+}
+
+.problem,
+.unsaved {
+  color: var(--noesis-danger);
+}
+
+.note {
+  color: var(--noesis-success);
+}
+
+.choice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  color: var(--noesis-text);
+}
+
+.unsaved {
+  align-self: center;
+  margin-inline-end: auto;
+}

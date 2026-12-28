@@ -77,6 +77,7 @@ export class MainLayout implements OnInit, OnDestroy {
 
     if (this.auth.canRun()) {
       items.push({ label: 'Run Scripts', icon: 'pi pi-bolt', route: '/runner' });
+      items.push({ label: 'Live Board', icon: 'pi pi-th-large', route: '/parallel' });
     }
 
       items.push({ label: 'History', icon: 'pi pi-history', route: '/history' });

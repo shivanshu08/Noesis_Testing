@@ -50,6 +50,8 @@ class BackendSupport {
   protected final Db db;
   protected final Jwt jwt;
   protected final Map<Integer, Process> activeProcesses = new ConcurrentHashMap<>();
+  /** The live Playwright processes of all scripts. */
+  protected final Set<Process> browserProcesses = ConcurrentHashMap.newKeySet();
   protected final ExecutorService executionExecutor = Executors.newCachedThreadPool();
 
   BackendSupport() {
@@ -645,7 +647,10 @@ class BackendSupport {
 
   static class ApiException extends RuntimeException {
     final int status;
-    ApiException(int status, String message) { super(message); this.status = status; }
+    /** Tells the screens which way out to offer. Usually empty. */
+    final String reason;
+    ApiException(int status, String message) { this(status, message, ""); }
+    ApiException(int status, String message, String reason) { super(message); this.status = status; this.reason = reason; }
   }
 
   static final class Env {

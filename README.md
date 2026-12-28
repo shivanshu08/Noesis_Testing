@@ -54,7 +54,10 @@ The platform bridges the gap between test automation frameworks (Playwright YAML
 - **On-demand execution** — select scripts or suites and run instantly
 - **Scheduled execution** — cron-based recurring runs and one-time scheduled runs via date picker
 - **Live log updates** — execution output is polled from the Java API while a run is active
-- **Run queue** — one browser run is active at a time, and later runs wait their turn and start by themselves
+- **Parallel scripts** — one run can use several browsers at the same time, each script in its own browser
+- **Live Board** — watch every browser side by side; pause one script, edit its YAML or JSON, and continue from the same step
+- **Result email** — choose per run or schedule who gets the result, and whether on pass, on failure, always or never
+- **Run queue** — one run is active at a time, and later runs wait their turn and start by themselves
 - **Stop or cancel** — end the active run, or remove a waiting run from the queue
 - Playwright scenario execution with live step checkpoints
 
@@ -62,6 +65,7 @@ The platform bridges the gap between test automation frameworks (Playwright YAML
 - Paginated execution history with status-based filtering
 - **Run Detail View** — per-script pass/fail breakdown with full log output
 - **CSV Export** — download execution history as spreadsheets
+- **Reports in the database** — each report file of a run is stored in PostgreSQL as well as on disk, so it survives a lost or moved reports folder
 - **PDF Reports** — generate detailed per-run reports with jsPDF
 
 ### 🔔 Notifications
@@ -295,8 +299,8 @@ The Test Automation workspace reads the checked-out branch of the [Noesis Playwr
 
 1. Open **Test Automation** from the Manager launcher and sign in. For an empty database, set `NOESIS_MASTER_PASSWORD` locally before backend startup. Startup provisions `shivanshu_dev` as administrator. Existing accounts are managed in **User Management**.
 2. Open **Scripts** and sync the catalog after switching branches or adding files. The catalog discovers YAML scenarios and reusable flows. Java script rows remain available to historical runs.
-3. Open **Runner**, select scenarios or a saved suite, and choose a ready target, mode and browser options. Suites run scenarios in dependency order, one at a time, and track individual outcomes.
-4. During a supported post-execution run, choose **Pause at next step** and wait for the checkpoint. Correct the pending or later steps in the YAML editor, save, and resume in the same browser session. Setup and completed steps must remain intact.
+3. Open **Runner**, select scenarios or a saved suite, and choose a ready target, mode and browser options. Suites run scenarios in dependency order and track individual outcomes. **Browsers at the same time** lets independent scenarios run in parallel.
+4. During a supported post-execution run, open **Live Board**, choose **Pause to edit** on a script and wait for its next step. Correct the pending or later steps in the YAML, or values in its JSON data, and choose **Save and continue**. The script goes on in the same browser session. Setup and completed steps must remain intact.
 5. Use **Execution History** to review logs, per-scenario outcomes and the runner's reports. Workspace changes are saved to the local automation checkout.
 ### Playwright suites
 
@@ -317,6 +321,20 @@ The script uses the checkout’s run plans to build ordered sign-in smoke, Passp
 - A due schedule joins the run queue. If it cannot start, for example because the target is unreachable, that occurrence is skipped, its owner is notified, and the schedule stays active
 - A schedule is skipped while its previous run is still waiting or running
 - Only the person who created a schedule, or an administrator, can pause or delete it
+
+### Parallel scripts
+One run is active at a time and may use several browsers. `EXECUTION_MAX_PARALLEL` is the upper limit (4 by default) and each run chooses its own number, starting at 1. A script waits until its dependencies have finished. Run scripts in parallel only when they do not sign in as the same single-session user or change the same data.
+
+### Editing a paused script
+- The YAML can change from the pending step onwards. Steps that already ran are locked.
+- Changed JSON values are replaced in the memory of the running browser. If a value cannot be found there, the script stays paused and the Live Board offers to continue with the data that is already loaded.
+- A JSON file that another running script uses can be edited once that script is paused too.
+
+### Stored reports
+Report files are saved in `execution_artifact_contents`, one row per file, linked to `execution_artifacts`. Deleting a run deletes its files. The copy on disk is kept. Files larger than `REPORT_DB_MAX_MB` (50 by default) stay on disk only. At startup, reports of earlier runs that are still on disk are copied into the database in the background.
+
+### Result email
+The run and schedule dialogs choose when the result is mailed (always, only on failure, only on pass, never), to whom (up to 25 addresses, users or not), and whether the report of each script is attached. This needs `MAIL_ENABLED=true` and the SMTP settings. Runs without a choice, such as older schedules, are mailed to all active administrators and testers.
 
 ### Run queue
 Runs that are started while another is active wait in order. `EXECUTION_QUEUE_LIMIT` sets how many may wait (20 by default). The queue is held in memory, so a backend restart ends waiting runs and notifies the people who started them.
@@ -354,6 +372,8 @@ mvn test
 |:-------|:---------------------------|:-----------------------------|:---------|
 | POST   | `/api/execution/run`       | Execute selected scripts     | Tester+  |
 | POST   | `/api/execution/stop/:id`  | Stop a running execution     | Tester+  |
+| POST   | `/api/execution/pause/:id`, `/resume/:id` | Pause or continue the run, or one script with `{"scriptId"}` | Tester+  |
+| GET    | `/api/execution/options`   | Browser limit and mail recipients for the dialogs | Tester+  |
 | GET    | `/api/execution/runs`      | Execution history (paginated)| Auth     |
 | GET    | `/api/execution/stats`     | Dashboard statistics         | Auth     |
 
@@ -408,6 +428,8 @@ The backend is configured via `backend/.env` (copy from `backend/.env.example`).
 | **JWT expiry**              | `JWT_EXPIRES_IN`                                                           | `24h`                                                             |
 | **Automation checkout** | `PLAYWRIGHT_AUTOMATION_PATH` | `D:/noesis-automation-playwright` |
 | **Reports output** | `PLAYWRIGHT_REPORTS_PATH` | `.noesis-playwright-reports` |
+| **Browsers per run** | `EXECUTION_MAX_PARALLEL` | `4` |
+| **Largest report kept in the database** | `REPORT_DB_MAX_MB` | `50` |
 | **Initial administrator password** | `NOESIS_MASTER_PASSWORD` | Set locally for an empty database |
 | **Frontend origin (CORS)**  | `CORS_ORIGIN`                                                              | `http://localhost:4200`                                           |
 

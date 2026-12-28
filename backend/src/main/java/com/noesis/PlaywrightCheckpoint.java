@@ -13,22 +13,25 @@ final class PlaywrightCheckpoint {
     final Path directory;
     final Path runner;
     final Path scenario;
-    final String script;
+    private final String target;
+    /** What the running browser has loaded: the scenario source and its JSON files. */
     private String baseline;
+    private final Map<Path,String> loadedData = new LinkedHashMap<>();
     private String request;
 
-    PlaywrightCheckpoint(Path runner, Path scenario, String script, String source, Path logs, long id, String mode) throws IOException {
+    PlaywrightCheckpoint(Path runner, Path scenario, String source, Set<Path> dataFiles, Path logs, long id, String mode, String target) throws IOException {
         this.runner = runner;
         this.scenario = scenario;
-        this.script = script;
+        this.target = target;
         baseline = source;
+        for (Path file : dataFiles) loadedData.put(file, Files.readString(file));
         String compiled = Files.readString(runner);
         supported = mode.equals("postExecution") && compiled.contains("export class YamlTestRunner")
             && compiled.contains("const currentModulePath =") && compiled.contains("async runStep(")
             && compiled.contains("this.mainSteps = config.steps") && compiled.contains("await this.runStep(");
         directory = Files.createTempDirectory(logs, "control-" + id + "-");
         if (supported) {
-            for (String file : List.of("register.mjs","loader.mjs","checkpoints.mjs")) {
+            for (String file : List.of("register.mjs","loader.mjs","checkpoints.mjs","live-data.mjs")) {
                 try (InputStream sourceFile = PlaywrightCheckpoint.class.getResourceAsStream("/playwright/" + file)) {
                     if (sourceFile == null) throw new IOException("Missing Studio runner adapter " + file);
                     Files.copy(sourceFile, directory.resolve(file));
@@ -43,6 +46,7 @@ final class PlaywrightCheckpoint {
         builder.environment().put("STUDIO_CONTROL_DIR",directory.toString());
         builder.environment().put("STUDIO_RUNNER_PATH",runner.toString());
         builder.environment().put("STUDIO_SCENARIO_PATH",scenario.toString());
+        builder.environment().put("STUDIO_TARGET",target);
     }
 
     JsonNode state() throws IOException {
@@ -71,9 +75,9 @@ final class PlaywrightCheckpoint {
         return paused(state) ? "paused" : "pausing";
     }
 
-    void validate(String scriptId, String proposed) throws IOException {
+    void validate(String proposed) throws IOException {
         JsonNode current = state();
-        if (!paused(current) || !script.equals(scriptId)) throw new IllegalStateException("Only the paused scenario can be corrected");
+        if (!paused(current)) throw new IllegalStateException("Only the paused scenario can be corrected");
         if (baseline.equals(proposed)) return;
         Map<?,?> original = parse(baseline);
         Map<?,?> changed = parse(proposed);
@@ -88,12 +92,54 @@ final class PlaywrightCheckpoint {
             throw new IllegalArgumentException("Each remaining step must be a YAML mapping");
     }
 
-    void resume(String corrected) throws IOException {
-        validate(script, corrected);
-        Files.writeString(directory.resolve("resume-" + request + ".yaml"),corrected);
-        Files.delete(directory.resolve("pause"));
+    /**
+     * Hands the saved corrections to the paused process and waits for its answer. The process stays paused when it cannot
+     * apply them. Returns the names of the JSON values that were replaced in the running browser.
+     */
+    List<String> resume(String corrected, boolean keepLoadedData) throws IOException {
+        validate(corrected);
+        var changed = new ArrayList<Map<String,String>>();
+        var current = new LinkedHashMap<Path,String>();
+        for (var entry : loadedData.entrySet()) {
+            String content = Files.readString(entry.getKey());
+            current.put(entry.getKey(), content);
+            if (!content.equals(entry.getValue()))
+                changed.add(Map.of("path", entry.getKey().toString(), "before", entry.getValue(), "after", content));
+        }
+        String attempt = UUID.randomUUID().toString();
+        Path temporary = Files.createTempFile(directory, "resume-", ".tmp");
+        try {
+            BackendSupport.JSON.writeValue(temporary.toFile(),
+                Map.of("attempt", attempt, "yaml", corrected, "data", keepLoadedData ? List.of() : changed));
+            Files.move(temporary, directory.resolve("resume.json"), StandardCopyOption.ATOMIC_MOVE);
+        } finally { Files.deleteIfExists(temporary); }
+        JsonNode answer = answer(attempt);
+        if (attempt.equals(answer.path("rejected").asText()))
+            throw new BackendSupport.ApiException(409, answer.path("message").asText(), answer.path("reason").asText());
         request = null;
         baseline = corrected;
+        loadedData.putAll(current);
+        var updated = new ArrayList<String>();
+        answer.path("updated").forEach(name -> updated.add(name.asText()));
+        return updated;
+    }
+
+    private JsonNode answer(String attempt) throws IOException {
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(8);
+        while (System.nanoTime() < deadline) {
+            JsonNode state = state();
+            if (attempt.equals(state.path("resumed").asText()) || attempt.equals(state.path("rejected").asText())) return state;
+            try { Thread.sleep(50); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
+        }
+        Files.deleteIfExists(directory.resolve("resume.json"));
+        throw new IllegalStateException("The paused browser did not answer. Try again, or stop this script");
+    }
+
+    /** Withdraws a pause that was requested. A process that has just reached it continues unchanged. */
+    void cancelPause() throws IOException {
+        Files.deleteIfExists(directory.resolve("pause"));
+        request = null;
     }
 
     private static Map<?,?> parse(String source) {

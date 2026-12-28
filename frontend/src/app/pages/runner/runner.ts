@@ -26,6 +26,7 @@ import { MessageService } from 'primeng/api';
 import { Subscription } from 'rxjs';
 import { ScenarioValidationIssue } from '../../models/interfaces';
 import { ValidationIssues } from '../../components/validation-issues/validation-issues';
+import { RunOptions, RunOptionsValue } from '../../components/run-options/run-options';
 
 interface SelectableScript extends Script {
   selected: boolean;
@@ -49,7 +50,7 @@ interface CronPreset {
     SelectModule, InputTextModule, TagModule, DividerModule, PanelModule,
     BadgeModule, TooltipModule, ProgressBarModule, DialogModule,
     TextareaModule, ToggleButtonModule, ToggleSwitchModule, DatePickerModule,
-    ValidationIssues
+    ValidationIssues, RunOptions
   ],
   templateUrl: './runner.html',
   styleUrl: './runner.scss',
@@ -86,6 +87,9 @@ export class Runner implements OnInit, OnDestroy {
   completedScripts = signal(0);
   totalExecutionScripts = signal(0);
   currentExecutingScript = signal('');
+
+  /** Browsers and result email of the open run or schedule dialog. */
+  readonly runOptions = signal<RunOptionsValue>({ parallel: 1, resultMail: { when: 'never', recipients: [], attachReports: true } });
 
   // Run Confirmation Dialog
   showRunConfirm = false;
@@ -516,6 +520,7 @@ export class Runner implements OnInit, OnDestroy {
     this.dependencyCyclePathIds = plan.cyclePath;
     this.environmentCheck.set(null);
     this.targetAcknowledged = false;
+    this.runOptions.set(RunOptions.load(this.auth.user()?.email));
     this.showRunConfirm = true;
     this.checkEnvironment();
   }
@@ -531,8 +536,17 @@ export class Runner implements OnInit, OnDestroy {
       });
       return;
     }
+    if (!this.acceptRunOptions()) return;
     this.showRunConfirm = false;
     this.executeRun();
+  }
+
+  /** Remembers the browsers and email choice, or says what is missing. */
+  private acceptRunOptions(): boolean {
+    const problem = RunOptions.problem(this.runOptions());
+    if (problem) this.messageService.add({ severity: 'warn', summary: 'Email the result', detail: problem });
+    else RunOptions.save(this.runOptions());
+    return !problem;
   }
 
   checkEnvironment(): void {
@@ -606,7 +620,7 @@ export class Runner implements OnInit, OnDestroy {
 
     this.executionService.runScripts(selectedScriptIds, this.runName || undefined, this.executionEnvironment, {
       mode: this.executionMode, headless: this.headless, target: this.target, continueOnFailure: this.continueOnFailure,
-      suiteId: this.suiteIdForSelection(selectedScriptIds),
+      suiteId: this.suiteIdForSelection(selectedScriptIds), ...this.runOptions(),
     }).subscribe({
       next: (res) => {
         const backendResolvedIds = Array.isArray(res.resolvedScriptIds) ? res.resolvedScriptIds : [];
@@ -658,6 +672,13 @@ export class Runner implements OnInit, OnDestroy {
             summary: 'Dependencies Auto-Included',
             detail: `${backendAutoDependencyIds.length} prerequisite script${backendAutoDependencyIds.length === 1 ? '' : 's'} were added automatically.`,
           });
+        }
+
+        if (this.runOptions().parallel > 1 && totalScripts > 1) {
+          this.running.set(false);
+          this.stopTimer();
+          this.router.navigate(['/parallel'], { queryParams: { run: res.runId } });
+          return;
         }
 
         this.executionService.connectToRun(res.runId);
@@ -958,6 +979,7 @@ export class Runner implements OnInit, OnDestroy {
     this.scheduleEnvironment = 'local';
     this.selectedPreset = null;
     this.savingSchedule = false;
+    this.runOptions.set(RunOptions.load(this.auth.user()?.email));
     this.showScheduleDialog = true;
   }
 
@@ -999,6 +1021,8 @@ export class Runner implements OnInit, OnDestroy {
       }
     }
 
+    if (!this.acceptRunOptions()) return;
+
     this.savingSchedule = true;
     const scriptIds = this.selectedScripts.map(s => s.id);
     const suiteId = this.suiteIdForSelection(scriptIds);
@@ -1015,6 +1039,7 @@ export class Runner implements OnInit, OnDestroy {
       target: this.target,
       headless: this.headless,
       continueOnFailure: this.continueOnFailure,
+      ...this.runOptions(),
     }).subscribe({
       next: (created) => {
         this.savingSchedule = false;

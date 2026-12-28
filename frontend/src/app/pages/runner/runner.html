@@ -426,6 +426,8 @@
       <input type="text" pInputText [(ngModel)]="runName" id="run-name-input" placeholder="Auto-generated if blank" class="w-full" />
     </div>
 
+    @if (showRunConfirm) { <app-run-options [(value)]="runOptions" [scriptCount]="plannedScriptTotalCount" /> }
+
     <div class="confirm-name-input">
       <label for="run-env-select">Run label</label>
       <p-select
@@ -727,6 +729,8 @@
         id="schedule-env-select"
       />
     </div>
+
+    @if (showScheduleDialog) { <app-run-options [(value)]="runOptions" [scriptCount]="selectedCount" /> }
 
     <div class="schedule-field">
       <label for="schedule-desc-input">Description (optional)</label>

@@ -1,0 +1,136 @@
+:host {
+  display: grid;
+  gap: 16px;
+}
+
+.options {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  border: 0;
+}
+
+legend {
+  margin-bottom: 6px;
+  color: var(--noesis-text);
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+small {
+  color: var(--noesis-text-secondary);
+  font-size: 0.76rem;
+  line-height: 1.45;
+}
+
+.problem {
+  color: var(--noesis-danger);
+}
+
+.segments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+
+  button {
+    min-width: 40px;
+    height: 34px;
+    border: 1px solid var(--noesis-border);
+    border-radius: 6px;
+    background: var(--noesis-surface);
+    color: var(--noesis-text);
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  button.active {
+    border-color: var(--noesis-primary);
+    background: var(--noesis-primary);
+    color: #fff;
+  }
+}
+
+select,
+.address input {
+  width: 100%;
+  min-width: 0;
+  height: 38px;
+  padding: 0 10px;
+  border: 1px solid var(--noesis-border);
+  border-radius: 6px;
+  background: var(--noesis-surface);
+  color: var(--noesis-text);
+}
+
+button:focus-visible,
+select:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--noesis-primary);
+  outline-offset: 1px;
+}
+
+.people {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  list-style: none;
+
+  li {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 100%;
+    padding: 3px 4px 3px 10px;
+    border: 1px solid var(--noesis-border);
+    border-radius: 999px;
+    background: var(--noesis-bg);
+    color: var(--noesis-text);
+    font-size: 0.8rem;
+  }
+
+  span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  button {
+    display: grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--noesis-text-secondary);
+    cursor: pointer;
+  }
+
+  i {
+    font-size: 0.65rem;
+  }
+}
+
+.address {
+  display: flex;
+  gap: 8px;
+}
+
+.quiet {
+  flex-shrink: 0;
+  padding: 0 12px;
+  border: 1px solid var(--noesis-border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--noesis-text);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.attach {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--noesis-text);
+  font-size: 0.82rem;
+}

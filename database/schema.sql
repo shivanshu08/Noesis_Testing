@@ -234,6 +234,9 @@ CREATE TABLE IF NOT EXISTS execution_runs (
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- Who receives the result by email, and when. Empty for runs that use the server default.
+ALTER TABLE execution_runs ADD COLUMN IF NOT EXISTS result_mail JSONB;
+
 CREATE INDEX IF NOT EXISTS idx_execution_runs_suite_latest ON execution_runs(suite_id, id DESC);
 
 CREATE INDEX IF NOT EXISTS idx_runs_status ON execution_runs(status);
@@ -298,6 +301,14 @@ CREATE TABLE IF NOT EXISTS execution_artifacts (
 
 CREATE INDEX IF NOT EXISTS idx_artifacts_run_id ON execution_artifacts(run_id);
 CREATE INDEX IF NOT EXISTS idx_artifacts_type ON execution_artifacts(artifact_type);
+
+-- The report files themselves. They are kept apart from execution_artifacts so that listing reports never reads them.
+CREATE TABLE IF NOT EXISTS execution_artifact_contents (
+    artifact_id INT PRIMARY KEY REFERENCES execution_artifacts(id) ON DELETE CASCADE,
+    content BYTEA NOT NULL,
+    sha256 CHAR(64) NOT NULL,
+    stored_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 
 -- ============================================================
 -- Centralized Application Logs (API + System + Audit)

@@ -32,6 +32,12 @@ class ApiIntegrationTest {
   private static String base;
   private static String admin;
   private static int users;
+  private static MailServer mailServer;
+  private static final String LOGIN = "{\"login\":{\"user\":\"old-user\",\"country\":\"IN\"}}";
+  private static final String STEPPED = """
+      {"dataFiles":["login.json"],"steps":[{"name":"first","waitMs":1200,"say":"${login.user}"},
+      {"name":"second","waitMs":100,"say":"${login.user} original"},{"name":"third","say":"${login.user} end"}]}
+      """;
 
   @TempDir static Path temporary;
 
@@ -41,7 +47,10 @@ class ApiIntegrationTest {
     Path checkout = checkout();
     Map.of("DB_NAME", System.getenv("NOESIS_TEST_DB"), "PORT", String.valueOf(port), "NOESIS_MASTER_PASSWORD", "Password1",
         "SCHEMA_PATH", "../database/schema.sql", "PLAYWRIGHT_AUTOMATION_PATH", checkout.toString(),
-        "PLAYWRIGHT_REPORTS_PATH", temporary.resolve("reports").toString(), "MAIL_ENABLED", "false", "EXECUTION_QUEUE_LIMIT", "2").forEach(System::setProperty);
+        "PLAYWRIGHT_REPORTS_PATH", temporary.resolve("reports").toString(), "EXECUTION_QUEUE_LIMIT", "2").forEach(System::setProperty);
+    mailServer = new MailServer();
+    Map.of("MAIL_ENABLED", "false", "SMTP_HOST", "127.0.0.1", "SMTP_PORT", String.valueOf(mailServer.port()), "SMTP_USER", "manager@example.test",
+        "SMTP_PASSWORD", "unused", "MAIL_FROM", "Manager <manager@example.test>").forEach(System::setProperty);
     app = new NoesisTestingApplication();
     app.db.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public");
     app.start();
@@ -52,7 +61,13 @@ class ApiIntegrationTest {
 
   @AfterAll static void stop() { if (app != null) app.stop(); }
 
-  @AfterEach void waitForRuns() throws Exception {
+  /** Stops what a failed test left behind, so that it cannot fail the tests after it. */
+  @AfterEach void endRuns() throws Exception {
+    for (var run : app.db.rows("SELECT id FROM execution_runs WHERE status='paused'")) call("POST", "/execution/stop/" + run.get("id"), admin, Map.of());
+    waitForRuns();
+  }
+
+  private static void waitForRuns() throws Exception {
     for (int i = 0; i < 200 && count("SELECT count(*)::int AS n FROM execution_runs WHERE status IN ('queued','running','paused')") > 0; i++) Thread.sleep(50);
   }
 
@@ -165,6 +180,140 @@ class ApiIntegrationTest {
     assertEquals("passed", status(waiting));
   }
 
+  // ---- Parallel scripts
+
+  @Test void independentScriptsOverlapAndADependentScriptWaits() throws Exception {
+    app.db.update("INSERT INTO script_dependencies(script_id,dependency_script_id) VALUES(?,?)", script("dependent"), script("slow"));
+    try {
+      int run = runParallel(admin, 3, "slow", "stepped", "dependent");
+      waitUntil(() -> lanes(run).size() == 2);
+      assertEquals(List.of("1", "2"), lanes(run).findValuesAsText("browser"));
+      waitForRuns();
+      assertEquals("passed", status(run));
+      assertTrue(result(run, "stepped").path("startedAt").asText().compareTo(result(run, "slow").path("completedAt").asText()) < 0);
+      assertTrue(result(run, "dependent").path("startedAt").asText().compareTo(result(run, "slow").path("completedAt").asText()) >= 0);
+    } finally { app.db.update("DELETE FROM script_dependencies"); }
+  }
+
+  @Test void parallelBrowsersStayWithinTheServerLimit() throws Exception {
+    int run = runParallel(admin, 99, "quick", "dependent");
+    assertEquals(2, details(run).path("runMetadata").path("parallel").asInt());
+    assertEquals(4, ok(call("GET", "/execution/options", admin, null), 200).path("maxParallel").asInt());
+  }
+
+  @Test void stoppingOneScriptLeavesTheOthersRunning() throws Exception {
+    int run = runParallel(admin, 2, "slow", "stepped");
+    waitUntil(() -> output(run).contains("Starting Playwright scenario yaml-tests/scenarios/slow.yaml"));
+    ok(call("POST", "/execution/stop/" + run, admin, Map.of("scriptId", script("slow"))), 200);
+    waitForRuns();
+    assertEquals("skipped", result(run, "slow").path("status").asText());
+    assertEquals("passed", result(run, "stepped").path("status").asText());
+    assertEquals("stopped", status(run));
+  }
+
+  @Test void pausingTheRunHoldsBackTheNextScript() throws Exception {
+    int run = run(admin, "stepped", "quick");
+    waitUntil(() -> lanes(run).path(0).path("pauseSupported").asBoolean());
+    ok(call("POST", "/execution/pause/" + run, admin, Map.of()), 200);
+    waitUntil(() -> "paused".equals(status(run)));
+    assertEquals("queued", result(run, "quick").path("status").asText());
+    ok(call("POST", "/execution/resume/" + run, admin, Map.of()), 200);
+    waitForRuns();
+    assertEquals("passed", status(run));
+  }
+
+  // ---- Pause, edit and continue
+
+  @Test void aPausedScriptContinuesWithTheEditedYamlAndJson() throws Exception {
+    int run = runParallel(admin, 2, "stepped", "slow");
+    pauseScript(run, "stepped");
+    assertEquals("running", status(run));
+    assertEquals(409, save("slow", "slow.yaml", "{\"steps\":[{\"name\":\"changed\"}]}").statusCode());
+    assertEquals(409, save("stepped", "stepped.yaml", STEPPED.replace("\"first\"", "\"renamed\"")).statusCode());
+    try {
+      ok(save("stepped", "stepped.yaml", STEPPED.replace("original", "corrected")), 200);
+      ok(save("stepped", "login.json", LOGIN.replace("old-user", "new-user")), 200);
+      ok(call("POST", "/execution/resume/" + run, admin, Map.of("scriptId", script("stepped"))), 200);
+      waitForRuns();
+      String output = output(run);
+      assertEquals("passed", status(run), output);
+      assertTrue(output.contains("Step first: old-user"), output);
+      assertTrue(output.contains("Step second: new-user corrected"), output);
+      assertTrue(output.contains("Step third: new-user end"), output);
+      assertEquals(output.indexOf("Step first"), output.lastIndexOf("Step first"));
+      assertTrue(output.contains("Updated in the running browser from JSON: data.login.user."), output);
+    } finally { restoreScenarios(); }
+  }
+
+  @Test void jsonThatTheBrowserCannotTakeKeepsTheScriptPaused() throws Exception {
+    int run = run(admin, "private");
+    pauseScript(run, "private");
+    try {
+      ok(save("private", "login.json", LOGIN.replace("old-user", "new-user")), 200);
+      var refused = call("POST", "/execution/resume/" + run, admin, Map.of("scriptId", script("private")));
+      assertEquals(409, refused.statusCode());
+      assertEquals("data", BackendSupport.JSON.readTree(refused.body()).path("reason").asText());
+      assertEquals("paused", status(run));
+      ok(call("POST", "/execution/resume/" + run, admin, Map.of("scriptId", script("private"), "keepLoadedData", true)), 200);
+      waitForRuns();
+      assertEquals("passed", status(run));
+      assertTrue(output(run).contains("Step third: old-user end"));
+    } finally { restoreScenarios(); }
+  }
+
+  // ---- Reports and result emails
+
+  @Test void reportsAreReadFromTheDatabase() throws Exception {
+    int run = run(admin, "quick");
+    waitForRuns();
+    var reports = ok(call("GET", "/execution/runs/" + run + "/artifacts", admin, null), 200);
+    assertEquals(2, reports.size());
+    for (var report : reports) {
+      assertTrue(report.path("storedInDatabase").asBoolean());
+      Files.delete(Path.of(String.valueOf(app.db.one("SELECT stored_path FROM execution_artifacts WHERE id=?", report.path("id").asInt()).get("storedPath"))));
+      assertTrue(call("GET", "/execution/artifacts/" + report.path("id").asInt() + "/download", admin, null).body().contains("quick.yaml"));
+    }
+  }
+
+  @Test void reportsFromBeforeAreCopiedIntoTheDatabase() throws Exception {
+    int run = run(admin, "quick");
+    waitForRuns();
+    app.db.update("DELETE FROM execution_artifact_contents WHERE artifact_id IN (SELECT id FROM execution_artifacts WHERE run_id=?)", run);
+    app.storeExistingReports();
+    for (var report : ok(call("GET", "/execution/runs/" + run + "/artifacts", admin, null), 200)) assertTrue(report.path("storedInDatabase").asBoolean());
+  }
+
+  @Test void theResultIsMailedToTheChosenPeopleOnly() throws Exception {
+    System.setProperty("MAIL_ENABLED", "true");
+    try {
+      var choice = Map.of("when", "failed", "recipients", List.of("lead@example.test", "client@example.test"), "attachReports", true);
+      int passed = ok(call("POST", "/execution/run", admin, Map.of("scriptIds", List.of(script("quick")), "resultMail", choice)), 201).path("runId").asInt();
+      waitUntil(() -> output(passed).contains("No result email"));
+      assertTrue(mailServer.received.isEmpty());
+
+      int failed = ok(call("POST", "/execution/run", admin, Map.of("scriptIds", List.of(script("failing")), "resultMail", choice)), 201).path("runId").asInt();
+      waitUntil(() -> output(failed).contains("notification sent to 2 recipient(s)"));
+      var mail = mailServer.received.remove();
+      assertEquals(List.of("<lead@example.test>", "<client@example.test>"), mail.recipients());
+      assertTrue(mail.content().contains("failing"));
+      assertTrue(mail.content().contains("report.pdf"));
+    } finally { System.setProperty("MAIL_ENABLED", "false"); }
+  }
+
+  @Test void aWrongMailChoiceIsRefused() throws Exception {
+    for (var choice : List.of(Map.of("when", "always", "recipients", List.of("not-an-address")), Map.of("when", "always"), Map.of("when", "sometimes")))
+      assertEquals(400, call("POST", "/execution/run", admin, Map.of("scriptIds", List.of(script("quick")), "resultMail", choice)).statusCode());
+  }
+
+  @Test void aScheduleKeepsItsMailAndParallelChoices() throws Exception {
+    int id = ok(call("POST", "/execution/schedule", admin, Map.of("name", "Nightly", "scriptIds", List.of(script("quick"), script("dependent")),
+        "cronExpression", "0 6 1 * *", "parallel", 2, "resultMail", Map.of("when", "always", "recipients", List.of("lead@example.test")))), 201).path("id").asInt();
+    scan(id);
+    waitForRuns();
+    var run = app.db.one("SELECT result_mail->'recipients'->>0 AS recipient, run_metadata->>'parallel' AS parallel FROM execution_runs WHERE run_metadata->>'scheduleId'=?", String.valueOf(id));
+    assertEquals(Map.of("recipient", "lead@example.test", "parallel", "2"), run);
+  }
+
   // ---- Schedules
 
   @Test void onlyTheOwnerOrAnAdministratorChangesASchedule() throws Exception {
@@ -226,9 +375,13 @@ class ApiIntegrationTest {
     write(root, "dist/src/runtime/data-loader.js", fixture("loader.js"));
     write(root, "node_modules/js-yaml/package.json", "{\"name\":\"js-yaml\",\"main\":\"index.cjs\"}");
     write(root, "node_modules/js-yaml/index.cjs", fixture("yaml.cjs"));
-    write(root, "yaml-tests/scenarios/quick.yaml", "{\"steps\":[{\"name\":\"one\"}],\"waitMs\":100}");
-    write(root, "yaml-tests/scenarios/slow.yaml", "{\"steps\":[{\"name\":\"one\"}],\"waitMs\":2500}");
-    write(root, "yaml-tests/scenarios/failing.yaml", "{\"steps\":[{\"name\":\"one\"}],\"fail\":true}");
+    write(root, "yaml-tests/scenarios/quick.yaml", "{\"steps\":[{\"name\":\"one\",\"waitMs\":100}]}");
+    write(root, "yaml-tests/scenarios/slow.yaml", "{\"steps\":[{\"name\":\"one\",\"waitMs\":2500}]}");
+    write(root, "yaml-tests/scenarios/failing.yaml", "{\"steps\":[{\"name\":\"one\",\"fail\":true}]}");
+    write(root, "yaml-tests/scenarios/dependent.yaml", "{\"steps\":[{\"name\":\"one\"}]}");
+    write(root, "yaml-tests/scenarios/stepped.yaml", STEPPED);
+    write(root, "yaml-tests/scenarios/private.yaml", STEPPED.replaceFirst("\\{", "{\"keepsDataPrivate\":true,"));
+    write(root, "yaml-tests/scenarios/login.json", LOGIN);
     write(root, "yaml-tests/targets/offline.json", "{\"status\":\"ready\",\"app\":{\"baseUrl\":\"http://127.0.0.1:1\"}}");
     return root;
   }
@@ -276,8 +429,53 @@ class ApiIntegrationTest {
     return ((Number) app.db.one("SELECT id FROM scripts WHERE name=?", name).get("id")).intValue();
   }
 
-  private static int run(String token, String scenario) throws Exception {
-    return ok(call("POST", "/execution/run", token, Map.of("scriptIds", List.of(script(scenario)))), 201).path("runId").asInt();
+  private static int run(String token, String... scenarios) throws Exception { return runParallel(token, 1, scenarios); }
+
+  private static int runParallel(String token, int parallel, String... scenarios) throws Exception {
+    var ids = new java.util.ArrayList<Integer>();
+    for (String scenario : scenarios) ids.add(script(scenario));
+    return ok(call("POST", "/execution/run", token, Map.of("scriptIds", ids, "parallel", parallel)), 201).path("runId").asInt();
+  }
+
+  private static JsonNode details(int run) throws Exception { return ok(call("GET", "/execution/runs/" + run, admin, null), 200); }
+  private static JsonNode lanes(int run) throws Exception { return details(run).path("runMetadata").path("lanes"); }
+
+  private static JsonNode result(int run, String scenario) throws Exception {
+    for (var result : details(run).path("results")) if (scenario.equals(result.path("scriptName").asText())) return result;
+    throw new AssertionError(scenario + " is not part of run " + run);
+  }
+
+  private static String output(int run) throws Exception {
+    return String.join("\n", ok(call("GET", "/execution/logs/" + run, admin, null), 200).findValuesAsText("message"));
+  }
+
+  private static void waitUntil(java.util.concurrent.Callable<Boolean> condition) throws Exception {
+    for (int i = 0; i < 200; i++) {
+      if (condition.call()) return;
+      Thread.sleep(50);
+    }
+    throw new AssertionError("Condition was not met in time");
+  }
+
+  /** Pauses the scenario at its second step. */
+  private static void pauseScript(int run, String scenario) throws Exception {
+    waitUntil(() -> {
+      for (var lane : lanes(run)) if (scenario.equals(lane.path("name").asText()) && lane.path("checkpoint").path("step").asInt() == 1) return true;
+      return false;
+    });
+    ok(call("POST", "/execution/pause/" + run, admin, Map.of("scriptId", script(scenario))), 200);
+    waitUntil(() -> "paused".equals(result(run, scenario).path("status").asText()));
+  }
+
+  private static HttpResponse<String> save(String scenario, String file, String content) throws Exception {
+    Path path = temporary.resolve("checkout/yaml-tests/scenarios").toRealPath().resolve(file);
+    return call("PUT", "/scripts/" + script(scenario) + "/configuration/file", admin, Map.of("path", path.toString(), "content", content));
+  }
+
+  private static void restoreScenarios() throws Exception {
+    waitForRuns();
+    write(temporary.resolve("checkout"), "yaml-tests/scenarios/stepped.yaml", STEPPED);
+    write(temporary.resolve("checkout"), "yaml-tests/scenarios/login.json", LOGIN);
   }
 
   private static int schedule(String token, String cron, String target) throws Exception {

@@ -1,0 +1,43 @@
+<fieldset class="options">
+  <legend>Browsers at the same time</legend>
+  <div class="segments" role="radiogroup" aria-label="Browsers at the same time">
+    @for (count of browserChoices(); track count) {
+      <button type="button" role="radio" [attr.aria-checked]="browsers() === count" [class.active]="browsers() === count" (click)="setParallel(count)">{{ count }}</button>
+    }
+  </div>
+  <small>
+    @if (scriptCount() < 2) { Select two or more scripts to run them in parallel. }
+    @else if (browsers() === 1) { Scripts run one after another. }
+    @else { Up to {{ browsers() }} scripts run together, each in its own browser. Use this for scripts that do not change the same data. A script still waits for its dependencies. }
+  </small>
+</fieldset>
+
+<fieldset class="options">
+  <legend>Email the result</legend>
+  <select [attr.id]="id + '-when'" aria-label="When to email the result" [ngModel]="value().resultMail.when" (ngModelChange)="setMail({ when: $event })">
+    @for (occasion of occasions; track occasion.value) { <option [value]="occasion.value">{{ occasion.label }}</option> }
+  </select>
+
+  @if (value().resultMail.when !== 'never') {
+    @if (value().resultMail.recipients.length) {
+      <ul class="people" aria-label="People who get the result">
+        @for (email of value().resultMail.recipients; track email) {
+          <li [title]="email"><span>{{ nameFor(email) }}</span><button type="button" [attr.aria-label]="'Remove ' + email" (click)="removeAddress(email)"><i class="pi pi-times"></i></button></li>
+        }
+      </ul>
+    }
+    <div class="address">
+      <input type="text" inputmode="email" autocomplete="off" aria-label="Email address to add" placeholder="Name of a user or any email address"
+        [attr.list]="id + '-people'" [ngModel]="address()" (ngModelChange)="addressTyped($event)" (keydown)="addressKey($event)" (blur)="addAddress()" />
+      <datalist [attr.id]="id + '-people'">
+        @for (person of suggestions(); track person.email) { <option [value]="person.email">{{ person.name }}</option> }
+      </datalist>
+      <button type="button" class="quiet" (click)="addMyself()">Add me</button>
+    </div>
+    @if (addressProblem()) { <small class="problem" role="alert">{{ addressProblem() }}</small> }
+    <label class="attach"><input type="checkbox" [ngModel]="value().resultMail.attachReports" (ngModelChange)="setMail({ attachReports: $event })"> Attach the report of each script</label>
+    @if (!mailEnabled()) {
+      <small class="problem"><i class="pi pi-exclamation-triangle"></i> Email is not set up on the server yet, so nothing will be sent. An administrator can turn it on with MAIL_ENABLED and the SMTP settings.</small>
+    }
+  }
+</fieldset>

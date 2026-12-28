@@ -2,7 +2,7 @@ import { Injectable, signal } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable, Subject, catchError, retry, tap, throwError } from 'rxjs';
 import { environment } from '../../environments/environment';
-import { ExecutionRun, ExecutionLog, DashboardStats, ScheduledRun, ExecutionArtifact, RetryExecutionPlan } from '../models/interfaces';
+import { ExecutionOptions, ExecutionRun, ResultMail, ExecutionLog, DashboardStats, ScheduledRun, ExecutionArtifact, RetryExecutionPlan } from '../models/interfaces';
 import { SessionService } from './session.service';
 import { backgroundRequest } from './loading.service';
 
@@ -71,7 +71,7 @@ export class ExecutionService {
     return ['queued', 'running', 'paused'].includes(String(status || '').toLowerCase());
   }
 
-  runScripts(scriptIds: number[], suiteName?: string, environmentName = 'local', options?: { mode: 'preExecution' | 'postExecution'; headless: boolean; target: string; continueOnFailure: boolean; suiteId?: number }): Observable<{
+  runScripts(scriptIds: number[], suiteName?: string, environmentName = 'local', options?: { mode: 'preExecution' | 'postExecution'; headless: boolean; target: string; continueOnFailure: boolean; suiteId?: number; parallel?: number; resultMail?: ResultMail }): Observable<{
     runId: number;
     queuePosition?: number;
     message: string;
@@ -106,16 +106,23 @@ export class ExecutionService {
     );
   }
 
-  stopRun(runId: number): Observable<any> {
-    return this.http.post(`${this.apiUrl}/stop/${runId}`, {});
+  /** Limits and people for the run and schedule dialogs. */
+  getOptions(): Observable<ExecutionOptions> {
+    return this.http.get<ExecutionOptions>(`${this.apiUrl}/options`, { context: backgroundRequest(true) });
   }
 
-  pauseRun(runId: number): Observable<any> {
-    return this.http.post(`${this.apiUrl}/pause/${runId}`, {});
+  // The three controls act on the whole run, or on one script of it when scriptId is given.
+
+  stopRun(runId: number, scriptId?: number): Observable<any> {
+    return this.http.post(`${this.apiUrl}/stop/${runId}`, { scriptId });
   }
 
-  resumeRun(runId: number): Observable<any> {
-    return this.http.post(`${this.apiUrl}/resume/${runId}`, {});
+  pauseRun(runId: number, scriptId?: number): Observable<any> {
+    return this.http.post(`${this.apiUrl}/pause/${runId}`, { scriptId });
+  }
+
+  resumeRun(runId: number, scriptId?: number, keepLoadedData = false): Observable<any> {
+    return this.http.post(`${this.apiUrl}/resume/${runId}`, { scriptId, keepLoadedData });
   }
 
   rebuildRun(runId: number): Observable<any> {
@@ -160,8 +167,9 @@ export class ExecutionService {
     return this.http.get<DashboardStats>(`${this.apiUrl}/stats`, { context: backgroundRequest(background) }).pipe(retry(2));
   }
 
-  getLogs(runId: number, background = false): Observable<ExecutionLog[]> {
-    return this.http.get<ExecutionLog[]>(`${this.apiUrl}/logs/${runId}`, { context: backgroundRequest(background) });
+  getLogs(runId: number, background = false, after = 0): Observable<ExecutionLog[]> {
+    const params = after > 0 ? new HttpParams().set('after', String(after)) : undefined;
+    return this.http.get<ExecutionLog[]>(`${this.apiUrl}/logs/${runId}`, { params, context: backgroundRequest(background) });
   }
 
   getArtifacts(runId: number, background = false): Observable<ExecutionArtifact[]> {
@@ -214,6 +222,8 @@ export class ExecutionService {
     target?: string;
     headless?: boolean;
     continueOnFailure?: boolean;
+    parallel?: number;
+    resultMail?: ResultMail;
   }): Observable<ScheduledRun> {
     return this.http.post<ScheduledRun>(`${this.apiUrl}/schedule`, data);
   }

@@ -20,6 +20,7 @@ public class NoesisTestingApplication extends ApiRouter {
     db.update("ALTER TABLE execution_results ADD COLUMN IF NOT EXISTS blocked_by_script_id INT REFERENCES scripts(id) ON DELETE SET NULL");
     db.update("ALTER TABLE execution_results ADD COLUMN IF NOT EXISTS failure_details JSONB");
     db.update("ALTER TABLE execution_results ADD COLUMN IF NOT EXISTS yaml_hash TEXT");
+    ensureExecutionStorage();
     int port = env.intValue("PORT", 3000);
     server = HttpServer.create(new InetSocketAddress(port), 0);
     server.createContext("/", this::handle);
@@ -28,12 +29,14 @@ public class NoesisTestingApplication extends ApiRouter {
     Runtime.getRuntime().addShutdownHook(new Thread(this::stop));
     server.start();
     initScheduler();
+    executionExecutor.execute(this::storeExistingReports);
     System.out.println("Noesis plain Java API running on port " + port);
   }
 
   void stop() {
     shutdownScheduler();
     activeProcesses.values().forEach(process -> terminateProcessTree(process, 1000));
+    browserProcesses.forEach(process -> terminateProcessTree(process, 1000));
     server.stop(0);
   }
 }

@@ -297,6 +297,31 @@ export interface SuiteAuditLog {
   metadata?: Record<string, unknown>;
 }
 
+/** When the result of a run is emailed, and to whom. */
+export interface ResultMail {
+  when: 'always' | 'failed' | 'passed' | 'never';
+  recipients: string[];
+  attachReports: boolean;
+}
+
+/** Limits and suggestions for the run and schedule dialogs. */
+export interface ExecutionOptions {
+  maxParallel: number;
+  mailEnabled: boolean;
+  people: { name: string; email: string }[];
+}
+
+/** One script that is live in its own browser. */
+export interface ExecutionLane {
+  scriptId: number;
+  name: string;
+  browser: number;
+  startedAt?: string;
+  status: 'running' | 'pausing' | 'paused' | 'stopping';
+  pauseSupported: boolean;
+  checkpoint?: { phase?: string; step?: number; total?: number; name?: string };
+}
+
 export interface ExecutionRun {
   id: number;
   runName: string;
@@ -331,6 +356,11 @@ export interface ExecutionRun {
     sourceRunId?: number;
     mode?: string;
     target?: string;
+    /** How many browsers the run may use at the same time. */
+    parallel?: number;
+    lanes?: ExecutionLane[];
+    /** True while scripts that have not started are held back. */
+    holding?: boolean;
     activeScriptId?: number;
     pauseSupported?: boolean;
     pauseRequested?: boolean;
@@ -351,6 +381,7 @@ export interface ExecutionRun {
     };
     artifactCount?: number;
   };
+  resultMail?: ResultMail | null;
   triggeredBy?: string;
   startedAt?: string;
   completedAt?: string;
@@ -418,6 +449,7 @@ export interface FailureGroup {
 export interface ExecutionLog {
   id?: number;
   runId: number;
+  scriptId?: number | null;
   level: string;
   message: string;
   timestamp: string;
@@ -470,5 +502,7 @@ export interface ExecutionArtifact {
   fileName: string;
   fileSizeBytes?: number;
   mimeType?: string;
+  /** The file itself is kept in the database, not only on the server disk. */
+  storedInDatabase?: boolean;
   createdAt: string;
 }

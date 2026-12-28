@@ -30,7 +30,7 @@
         }
 
         @if (r.status === 'running' || r.status === 'paused' || r.status === 'queued') {
-          @if (auth.canEdit()) { <a pButton label="Execution controls" icon="pi pi-sliders-h" routerLink="/running-now"></a> }
+          @if (auth.canEdit()) { <a pButton label="Live board" icon="pi pi-th-large" routerLink="/parallel" [queryParams]="{run: r.id}"></a> }
           <p-button
             [label]="autoRefreshEnabled ? 'Auto-refresh On' : 'Auto-refresh Off'"
             icon="pi pi-bolt"
@@ -70,6 +70,8 @@
           <span><i class="pi pi-user"></i>{{ r.triggeredBy || 'System' }}</span>
           <span><i class="pi pi-calendar"></i>{{ formatDate(r.startedAt || r.createdAt) }}</span>
           <span><i class="pi pi-clock"></i>{{ formatDuration(r.durationMs ? r.durationMs / 1000 : null) }}</span>
+          @if ((r.runMetadata?.parallel || 1) > 1) { <span><i class="pi pi-th-large"></i>{{ r.runMetadata?.parallel }} browsers at the same time</span> }
+          @if (resultMailText(r); as mail) { <span [title]="r.resultMail?.recipients?.join(', ') || ''"><i class="pi pi-envelope"></i>{{ mail }}</span> }
         </div>
       </div>
 
@@ -535,7 +537,7 @@
                     </div>
                     <div class="artifact-details">
                       <span class="name">{{ artifact.fileName }}</span>
-                      <span class="size">{{ artifact.fileSizeBytes ? (artifact.fileSizeBytes / 1024 | number:'1.0-1') + ' KB' : '--' }}</span>
+                      <span class="size">{{ artifact.fileSizeBytes ? (artifact.fileSizeBytes / 1024 | number:'1.0-1') + ' KB' : '--' }}@if (artifact.storedInDatabase) { · Saved in database }</span>
                     </div>
                     <div class="artifact-link">
                       <i class="pi pi-download"></i>

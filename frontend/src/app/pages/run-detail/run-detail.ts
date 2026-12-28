@@ -498,6 +498,15 @@ export class RunDetail implements OnInit, OnDestroy {
     this.refreshLogView();
   }
 
+  /** Who gets the result of this run by email. Empty when the run did not choose. */
+  resultMailText(run: ExecutionRun): string {
+    const mail = run.resultMail;
+    if (!mail) return '';
+    if (mail.when === 'never') return 'No result email';
+    const people = mail.recipients.length === 1 ? mail.recipients[0] : `${mail.recipients.length} people`;
+    return `Result email to ${people}${mail.when === 'always' ? '' : mail.when === 'failed' ? ' if it fails' : ' if it passes'}`;
+  }
+
   getStatusSeverity(status: string): 'success' | 'danger' | 'warn' | 'info' | 'secondary' | 'contrast' {
     switch (this.normalizeStatus(status)) {
       case 'passed':

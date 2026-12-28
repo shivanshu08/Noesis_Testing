@@ -117,7 +117,8 @@ class ApiRouter extends GatewayFeature {
       else if (match(path, "/api/execution/runs/(\\d+)/retry") && method.equals("GET")) previewRetry(ex, auth, id(path));
       else if (match(path, "/api/execution/runs/(\\d+)/retry") && method.equals("POST")) retryFailed(ex, auth, id(path));
       else if (path.equals("/api/execution/stats") && method.equals("GET")) stats(ex, auth);
-      else if (match(path, "/api/execution/logs/(\\d+)") && method.equals("GET")) executionLogs(ex, auth, lastId(path));
+      else if (match(path, "/api/execution/logs/(\\d+)") && method.equals("GET")) executionLogs(ex, auth, lastId(path), query);
+      else if (path.equals("/api/execution/options") && method.equals("GET")) executionOptions(ex, auth);
       else if (match(path, "/api/execution/runs/(\\d+)/artifacts") && method.equals("GET")) artifacts(ex, auth, lastId(path));
       else if (match(path, "/api/execution/artifacts/(\\d+)/download") && method.equals("GET")) artifactDownload(ex, auth, id(path));
       else if (match(path, "/api/execution/artifacts/(\\d+)/trace-view") && method.equals("POST")) openTrace(ex, auth, id(path));
@@ -138,7 +139,7 @@ class ApiRouter extends GatewayFeature {
     } catch (PreflightRejected validation) {
       send(ex, validation.status, Map.of("error", validation.getMessage(), "issues", validation.issues));
     } catch (ApiException api) {
-      send(ex, api.status, error(api.getMessage()));
+      send(ex, api.status, api.reason.isEmpty() ? error(api.getMessage()) : Map.of("error", api.getMessage(), "reason", api.reason));
     } catch (Exception err) {
       err.printStackTrace();
       send(ex, 500, error(err.getMessage() == null ? "Internal server error." : err.getMessage()));

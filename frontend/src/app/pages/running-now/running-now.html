@@ -19,7 +19,7 @@
       </span>
       <span class="workflow-copy">
         <i class="pi pi-info-circle"></i>
-        Pause waits for the next top-level YAML step. Edit that step and resume to continue in the same Playwright session. Queued runs start by themselves, one at a time.
+        Pause waits for the next top-level YAML step. Open the live board to pause one script, edit its YAML or JSON and continue from the same step. Queued runs start by themselves, one at a time.
       </span>
     </div>
   </div>
@@ -56,7 +56,9 @@
           <td>
             <div class="progress-cell">
               <p-progressBar [value]="progress(run)" [showValue]="false"></p-progressBar>
-              @if (run.runMetadata?.checkpoint?.step) {
+              @if ((run.runMetadata?.lanes?.length || 0) > 1) {
+                <small>{{ run.runMetadata.lanes.length }} browsers active</small>
+              } @else if (run.runMetadata?.checkpoint?.step) {
                 <small>Step {{ run.runMetadata.checkpoint.step }} of {{ run.runMetadata.checkpoint.total }} · {{ run.runMetadata.checkpoint.name }}</small>
               } @else { <small>{{ progress(run) }}%</small> }
             </div>
@@ -71,9 +73,7 @@
             <div class="row-actions">
               <p-button icon="pi pi-pause" [outlined]="true" severity="warn" pTooltip="Pause execution" [disabled]="!canPause(run) || isBusy(run.id)" [loading]="isBusy(run.id)" styleClass="row-action-btn pause" (onClick)="pause(run)" />
               <p-button icon="pi pi-play" severity="success" pTooltip="Resume execution" [disabled]="!canResume(run) || isBusy(run.id)" [loading]="isBusy(run.id)" styleClass="row-action-btn resume" (onClick)="resume(run)" />
-              @if (run.status === 'paused' && run.runMetadata?.activeScriptId) {
-                <a pButton icon="pi pi-file-edit" aria-label="Edit pending YAML" pTooltip="Edit pending YAML" [routerLink]="['/scripts',run.runMetadata.activeScriptId,'configuration']" [queryParams]="{pausedRun:run.id}"></a>
-              }
+              <p-button icon="pi pi-th-large" ariaLabel="Open live board" pTooltip="Live board: pause, edit and continue each script" [outlined]="true" styleClass="row-action-btn" routerLink="/parallel" [queryParams]="{run: run.id}" />
               <p-button icon="pi pi-stop" [outlined]="true" severity="danger" [pTooltip]="run.status === 'queued' ? 'Remove from queue' : 'Stop execution'" [disabled]="isBusy(run.id)" [loading]="isBusy(run.id)" styleClass="row-action-btn stop" (onClick)="stop(run)" />
               <p-button icon="pi pi-external-link" [outlined]="true" severity="secondary" pTooltip="Open details" styleClass="row-action-btn details" [routerLink]="['/run', run.id]" />
             </div>

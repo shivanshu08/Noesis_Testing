@@ -35,6 +35,7 @@ export const routes: Routes = [
       { path: 'scripts/:id/configuration', canActivate: [platformGuard], data: {platform: 'test-automation'}, loadComponent: () => import('./pages/script-configuration/script-configuration').then(m => m.ScriptConfiguration) },
       { path: 'runner', canActivate: [platformGuard, editGuard], data: {platform: 'test-automation'}, loadComponent: () => import('./pages/runner/runner').then(m => m.Runner) },
       { path: 'running-now', canActivate: [platformGuard, editGuard], data: {platform: 'test-automation'}, loadComponent: () => import('./pages/running-now/running-now').then(m => m.RunningNow) },
+      { path: 'parallel', canActivate: [platformGuard, editGuard], data: {platform: 'test-automation'}, loadComponent: () => import('./pages/parallel/parallel').then(m => m.Parallel) },
       { path: 'suites', canActivate: [platformGuard], data: {platform: 'test-automation'}, loadComponent: () => import('./pages/suites/suites').then(m => m.Suites) },
       { path: 'history', canActivate: [platformGuard], data: {platform: 'test-automation'}, loadComponent: () => import('./pages/history/history').then(m => m.History) },
       { path: 'run/:id', canActivate: [platformGuard], data: {platform: 'test-automation'}, loadComponent: () => import('./pages/run-detail/run-detail').then(m => m.RunDetail) },
