@@ -208,3 +208,10 @@
   .trend-card-header { flex-direction: column; }
   .trend-summary { justify-content: flex-start; }
 }
+.scenario-attention-section { margin-top: 1.5rem; }
+.attention-list { display: grid; }
+.attention-row { display: grid; grid-template-columns: minmax(12rem, 1fr) minmax(7rem, auto) minmax(7rem, auto) auto auto; gap: .8rem; align-items: center; padding: .85rem .35rem; color: inherit; text-decoration: none; border-top: 1px solid var(--p-content-border-color); }
+.attention-row:hover { background: var(--p-content-hover-background); }
+.attention-name { font-weight: 600; }
+.attention-rate, .attention-duration { color: var(--p-text-muted-color); font-size: .9rem; }
+@media (max-width: 700px) { .attention-row { grid-template-columns: 1fr auto; } .attention-duration { grid-column: 1; } }

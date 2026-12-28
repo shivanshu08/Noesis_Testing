@@ -23,6 +23,10 @@ import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import jakarta.activation.DataHandler;
@@ -38,6 +42,7 @@ import jakarta.mail.internet.InternetAddress;
 import jakarta.mail.internet.MimeBodyPart;
 import jakarta.mail.internet.MimeMessage;
 import jakarta.mail.internet.MimeMultipart;
+import com.fasterxml.jackson.databind.JsonNode;
 
 class ExecutionSupportFeature extends UserManagementFeature {
   private static final Object AUTOMATION_WORKSPACE_LOCK = new Object();
@@ -69,6 +74,62 @@ class ExecutionSupportFeature extends UserManagementFeature {
     return target;
   }
 
+  protected Map<String,Object> checkTargetEnvironment(Path root, Object requestedTarget) throws IOException {
+    String target = checkedTarget(root, requestedTarget);
+    if (target.isBlank()) return Map.of("status","not-selected","message","Choose a Playwright target to check its tenant.");
+    Path spec = root.resolve("yaml-tests/targets").resolve(target + ".json");
+    JsonNode config = JSON.readTree(spec.toFile());
+    String baseUrl = config.path("app").path("baseUrl").asText();
+    if (baseUrl.isBlank()) return Map.of("status","missing-url","target",target,"message","This target has no application URL.");
+    URI uri;
+    try { uri = URI.create(baseUrl); }
+    catch (IllegalArgumentException e) { return Map.of("status","invalid-url","target",target,"message","This target has an invalid application URL."); }
+    if (!Set.of("http","https").contains(str(uri.getScheme()).toLowerCase(java.util.Locale.ROOT)) || uri.getHost() == null)
+      return Map.of("status","invalid-url","target",target,"message","Use an HTTP or HTTPS application URL for this target.");
+    long started = System.nanoTime();
+    try {
+      var request = HttpRequest.newBuilder(uri).timeout(java.time.Duration.ofSeconds(8)).GET().build();
+      var response = HttpClient.newBuilder().connectTimeout(java.time.Duration.ofSeconds(4))
+          .followRedirects(HttpClient.Redirect.NEVER).build().send(request,HttpResponse.BodyHandlers.discarding());
+      long latency = TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-started);
+      int code = response.statusCode();
+      return Map.of("status",code<500?"reachable":"unhealthy","target",target,"url",uri.getScheme()+"://"+uri.getAuthority(),
+          "httpStatus",code,"latencyMs",latency,"message",code<500?"Application responded.":"Application returned a server error.");
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      return Map.of("status","unreachable","target",target,"message","Environment check was interrupted.");
+    } catch (java.net.ConnectException|java.net.http.HttpTimeoutException e) {
+      return Map.of("status","unreachable","target",target,"message","Application could not be reached within 8 seconds.");
+    }
+  }
+
+  private Map<String,Object> gitProvenance(Path root) {
+    var values = new LinkedHashMap<String,Object>();
+    values.put("gitBranch","");
+    values.put("gitCommit","");
+    values.put("workspaceDirty",null);
+    try {
+      String branch = gitValue(root,"rev-parse","--abbrev-ref","HEAD");
+      String commit = gitValue(root,"rev-parse","HEAD");
+      String dirty = gitValue(root,"status","--porcelain");
+      values.put("gitBranch",branch);
+      values.put("gitCommit",commit);
+      values.put("workspaceDirty",!dirty.isBlank());
+    } catch (Exception ignored) { values.put("gitProvenanceStatus","unavailable"); }
+    return values;
+  }
+
+  private String gitValue(Path root,String... args) throws IOException,InterruptedException {
+    var command = new java.util.ArrayList<String>();
+    command.add("git"); command.add("-C"); command.add(root.toString()); command.addAll(List.of(args));
+    Process process = new ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.DISCARD).start();
+    try {
+      if (!process.waitFor(4,TimeUnit.SECONDS)) { process.destroyForcibly(); throw new IOException("Git timed out."); }
+      if (process.exitValue()!=0) throw new IOException("Git is unavailable.");
+      return new String(process.getInputStream().readAllBytes(),java.nio.charset.StandardCharsets.UTF_8).trim();
+    } finally { if(process.isAlive()) process.destroyForcibly(); }
+  }
+
   protected int startPlaywrightRun(String name, List<Map<String,Object>> scripts, Map<String,Object> request, int userId,
       ScriptExecutionPlan plan, String planProfile, Integer sourceRunId) throws IOException,SQLException {
     synchronized(playwrightControls) {
@@ -89,13 +150,50 @@ class ExecutionSupportFeature extends UserManagementFeature {
       if (!unavailable.isEmpty()) throw new PreflightRejected(unavailable);
       var issues = PlaywrightPreflight.check(root, scripts, target, Map.of());
       if (!issues.isEmpty()) throw new PreflightRejected(issues);
+      Map<String,Object> environmentCheck = checkTargetEnvironment(root,target);
+      if ("unreachable".equals(environmentCheck.get("status")) || "unhealthy".equals(environmentCheck.get("status")))
+        throw new ApiException(422,"The selected tenant is unavailable. Check the target and try again.");
       Map<String,Object> options=Map.of("mode",mode,"target",target,"headless",!Boolean.FALSE.equals(request.get("headless")),
           "continueOnFailure",Boolean.TRUE.equals(request.get("continueOnFailure")));
       Map<String,Object> metadata=new LinkedHashMap<>(options);
+      var revisions = new LinkedHashMap<String,Object>();
+      var changedFiles = new ArrayList<Map<String,Object>>();
+      List<Integer> scenarioIds = scripts.stream().map(script -> intValue(script.get("id"),0)).toList();
+      Map<Integer,String> previousHashes = new LinkedHashMap<>();
+      int previousRunId = 0;
+      if (!scenarioIds.isEmpty()) {
+        var priorParams = new java.util.ArrayList<Object>(scenarioIds);
+        priorParams.add(scenarioIds.size());
+        var prior = db.one("""
+            SELECT er.id FROM execution_runs er JOIN execution_results eres ON eres.run_id=er.id
+            WHERE eres.script_id IN (
+            """ + placeholders(scenarioIds.size()) + """
+            )
+            GROUP BY er.id HAVING COUNT(DISTINCT eres.script_id)=?
+            ORDER BY er.id DESC LIMIT 1
+            """, priorParams.toArray());
+        if (prior != null) {
+          previousRunId = intValue(prior.get("id"),0);
+          for (var row : db.rows("SELECT script_id,yaml_hash FROM execution_results WHERE run_id=?",previousRunId))
+            previousHashes.put(intValue(row.get("scriptId"),0),str(row.get("yamlHash")));
+        }
+      }
+      for (var script : scripts) {
+        int scriptId = intValue(script.get("id"),0);
+        String hash = PlaywrightRun.fingerprint(Files.readString(PlaywrightRun.file(root,script)));
+        String priorHash = previousHashes.getOrDefault(scriptId,"");
+        revisions.put(Integer.toString(scriptId), Map.of("current",hash,"previous",priorHash));
+        if(previousRunId>0&&!priorHash.equals(hash)) changedFiles.add(Map.of("scriptId",scriptId,"name",script.get("name")));
+      }
+      metadata.put("yamlRevisions",revisions);
+      metadata.put("yamlChanges",changedFiles);
+      if(previousRunId>0) metadata.put("previousRunId",previousRunId);
       metadata.put("engine","playwright"); metadata.put("workspacePath",root.toString());
       metadata.put("executionSource","local"); metadata.put("gitRepoName",root.getFileName().toString());
       metadata.put("pauseSupported",false); metadata.put("pauseRequested",false);
       metadata.put("planProfile", planProfile);
+      metadata.putAll(gitProvenance(root));
+      metadata.put("environmentCheck",environmentCheck);
       if (sourceRunId != null) metadata.put("sourceRunId", sourceRunId);
       int suiteId = intValue(request.get("suiteId"), 0);
       int id;
@@ -108,7 +206,11 @@ class ExecutionSupportFeature extends UserManagementFeature {
           insert.setString(4,str(request.getOrDefault("environment","local"))); insert.setString(5,json(metadata)); insert.setInt(6,userId);
           insert.setObject(7,suiteId>0?suiteId:null);
           try(var r=insert.executeQuery()){r.next();id=r.getInt(1);}
-          for(var script:scripts){result.setInt(1,id);result.setInt(2,intValue(script.get("id"),0));result.addBatch();}
+          for(var script:scripts){
+            int scriptId=intValue(script.get("id"),0);
+            result.setInt(1,id);result.setInt(2,scriptId);
+            result.addBatch();
+          }
           result.executeBatch(); count.setInt(1,userId); count.executeUpdate(); c.commit();
         } catch(Exception e){c.rollback(); throw e;}
       }

@@ -313,6 +313,11 @@ export interface ExecutionRun {
     gitRepoUrl?: string | null;
     gitRepoName?: string | null;
     gitBranch?: string | null;
+    gitCommit?: string;
+    workspaceDirty?: boolean | null;
+    previousRunId?: number;
+    yamlChanges?: {scriptId: number; name: string; previousRunId: number}[];
+    environmentCheck?: {status: string; target?: string; url?: string; httpStatus?: number; latencyMs?: number};
     appUrl?: string | null;
     workspacePath?: string;
     suiteFilePath?: string;
@@ -421,6 +426,17 @@ export interface DashboardStats {
   runningCount: number;
   recentHistory: { date: string; status: string; count: number }[];
   categoryStats: { name: string; color: string; count: number }[];
+  scenarioAttention?: {
+    scriptId: number;
+    name: string;
+    recentRuns: number;
+    recentPassed: number;
+    recentFailed: number;
+    failureRate: number;
+    averageDurationMs: number;
+    previousAverageDurationMs: number;
+    outcomeChanges: number;
+  }[];
 }
 
 export interface ScheduledRun {

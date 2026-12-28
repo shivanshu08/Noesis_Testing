@@ -442,7 +442,21 @@
     </div>
     <div class="confirm-name-input">
       <label for="run-target">Playwright target</label>
-      <p-select inputId="run-target" [options]="targetOptions()" [(ngModel)]="target" optionLabel="label" optionValue="value" appendTo="body" [style]="{width:'100%'}"/>
+      <p-select inputId="run-target" [options]="targetOptions()" [ngModel]="target" (ngModelChange)="targetChanged($event)" optionLabel="label" optionValue="value" appendTo="body" [style]="{width:'100%'}"/>
+    </div>
+    <div class="confirm-name-input">
+      <label>Tenant availability</label>
+      @if (checkingEnvironment()) {
+        <span><i class="pi pi-spin pi-spinner"></i> Checking target…</span>
+      } @else if (environmentCheck(); as check) {
+        <span>{{ check.message }} @if (check.httpStatus) { (HTTP {{ check.httpStatus }}) } @if (check.latencyMs) { · {{ check.latencyMs }} ms }</span>
+        @if (check.url) { <small>{{ check.url }}</small> }
+      }
+      <p-button label="Check again" icon="pi pi-refresh" severity="secondary" [text]="true" size="small" [loading]="checkingEnvironment()" (onClick)="checkEnvironment()" />
+    </div>
+    <div class="confirm-name-input">
+      <p-checkbox inputId="confirm-tenant-safe" [(ngModel)]="targetAcknowledged" [binary]="true" />
+      <label for="confirm-tenant-safe">I verified this target is safe for the selected scripts.</label>
     </div>
     <div class="confirm-name-input">
       <label for="run-mode">Execution mode</label>
@@ -465,7 +479,7 @@
         offIcon="pi pi-desktop"
         ariaLabel="Headless execution"
       />
-      <p-button [label]="headless ? 'Run Headless' : 'Run Now'" icon="pi pi-bolt" (onClick)="confirmAndRun()" [disabled]="hasDependencyCycleInSelection" id="btn-confirm-run" />
+      <p-button [label]="headless ? 'Run Headless' : 'Run Now'" icon="pi pi-bolt" (onClick)="confirmAndRun()" [disabled]="hasDependencyCycleInSelection || !targetAcknowledged || checkingEnvironment() || !environmentCheck() || !['reachable','not-selected'].includes(environmentCheck()?.status || '')" id="btn-confirm-run" />
     </div>
   </ng-template>
 </p-dialog>

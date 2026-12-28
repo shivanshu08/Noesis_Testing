@@ -142,6 +142,10 @@ export class ExecutionService {
     );
   }
 
+  checkEnvironment(target: string): Observable<{status: string; target?: string; url?: string; httpStatus?: number; latencyMs?: number; message: string}> {
+    return this.http.post<any>(this.apiUrl + '/environment-check', {target});
+  }
+
   getTraceViewer(artifactId: number): Observable<{path: string}> {
     return this.http.post<{path: string}>(`${this.apiUrl}/artifacts/${artifactId}/trace-view`, {});
   }

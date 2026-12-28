@@ -94,6 +94,24 @@
       </div>
     </section>
 
+    @if (r.runMetadata; as metadata) {
+    @if (metadata.gitCommit || (metadata.yamlChanges?.length || 0) > 0) {
+      <section class="run-provenance">
+        @if (metadata.gitCommit) {
+          <span><i class="pi pi-github"></i> {{ metadata.gitBranch }} · {{ metadata.gitCommit.slice(0, 10) }}
+            @if (metadata.workspaceDirty) { <p-tag severity="warn" value="Local changes" /> }
+          </span>
+        }
+        @if (metadata.yamlChanges?.length) {
+          <span>{{ metadata.yamlChanges?.length }} scenario{{ metadata.yamlChanges?.length === 1 ? '' : 's' }} changed since the previous run</span>
+          @if (metadata.previousRunId) { <a [routerLink]="['/run', metadata.previousRunId]">Compare with Run #{{ metadata.previousRunId }}</a> }
+        } @else if (metadata.previousRunId) {
+          <span>Scenario YAML matches the previous run</span>
+        }
+      </section>
+    }
+    }
+
     @if (r.status === 'running') {
       <section class="live-progress">
         <div class="live-progress-head">

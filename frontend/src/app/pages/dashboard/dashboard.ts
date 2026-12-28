@@ -4,6 +4,7 @@ import { RouterModule } from '@angular/router';
 import { CardModule } from 'primeng/card';
 import { ButtonModule } from 'primeng/button';
 import { ChartModule } from 'primeng/chart';
+import { TagModule } from 'primeng/tag';
 import { ExecutionService } from '../../services/execution.service';
 import { ScriptService } from '../../services/script.service';
 import { AuthService } from '../../services/auth.service';
@@ -15,7 +16,7 @@ import { Subscription } from 'rxjs';
 @Component({
   selector: 'app-dashboard',
   standalone: true,
-  imports: [CommonModule, RouterModule, CardModule, ButtonModule, ChartModule],
+  imports: [CommonModule, RouterModule, CardModule, ButtonModule, ChartModule, TagModule],
   templateUrl: './dashboard.html',
   styleUrl: './dashboard.scss',
 })

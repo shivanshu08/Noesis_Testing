@@ -117,6 +117,9 @@ export class Runner implements OnInit, OnDestroy {
   targetOptions = signal([{ label: 'Runner default', value: '' }]);
   headless = true;
   target = '';
+  environmentCheck = signal<{status: string; target?: string; url?: string; httpStatus?: number; latencyMs?: number; message: string} | null>(null);
+  checkingEnvironment = signal(false);
+  targetAcknowledged = false;
   continueOnFailure = false;
   savingSchedule = false;
 
@@ -510,10 +513,15 @@ export class Runner implements OnInit, OnDestroy {
     this.plannedScriptOrderIds = plan.orderedScriptIds.length > 0 ? plan.orderedScriptIds : selectedIds;
     this.autoIncludedDependencyIds = plan.autoIncludedDependencyIds;
     this.dependencyCyclePathIds = plan.cyclePath;
+    this.environmentCheck.set(null);
+    this.targetAcknowledged = false;
     this.showRunConfirm = true;
+    this.checkEnvironment();
   }
 
   confirmAndRun() {
+    const status = this.environmentCheck()?.status;
+    if (!this.targetAcknowledged || this.checkingEnvironment() || !status || !['reachable','not-selected'].includes(status)) return;
     if (this.hasDependencyCycleInSelection) {
       this.messageService.add({
         severity: 'error',
@@ -524,6 +532,24 @@ export class Runner implements OnInit, OnDestroy {
     }
     this.showRunConfirm = false;
     this.executeRun();
+  }
+
+  checkEnvironment(): void {
+    this.environmentCheck.set(null);
+    this.targetAcknowledged = false;
+    this.checkingEnvironment.set(true);
+    this.executionService.checkEnvironment(this.target).subscribe({
+      next: result => { this.checkingEnvironment.set(false); this.environmentCheck.set(result); },
+      error: error => {
+        this.checkingEnvironment.set(false);
+        this.environmentCheck.set({status:'error',message:error?.error?.error || 'Could not check the selected environment.'});
+      },
+    });
+  }
+
+  targetChanged(target: string): void {
+    this.target = target;
+    this.checkEnvironment();
   }
 
   cancelRunConfirm() {

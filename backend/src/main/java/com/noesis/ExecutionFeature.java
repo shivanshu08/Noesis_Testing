@@ -117,6 +117,12 @@ class ExecutionFeature extends SuiteManagementFeature {
     send(ex, 200, Map.of("valid", issues.isEmpty(), "issues", issues));
   }
 
+  protected void checkEnvironment(HttpExchange ex, Auth auth) throws IOException {
+    edit(auth);
+    Path root = automationWorkspace().toRealPath();
+    send(ex,200,checkTargetEnvironment(root,body(ex).get("target")));
+  }
+
   private record RetryPlan(ScriptExecutionPlan plan, List<Map<String,Object>> scripts, Map<String,Object> options,
       String profile, String name, List<Map<String,Object>> rows, String revision) {}
 
@@ -417,7 +423,38 @@ class ExecutionFeature extends SuiteManagementFeature {
           """ + (tester ? "AND s.id IN (SELECT script_id FROM script_assignments WHERE user_id = ?) " : "") + """
         GROUP BY sc.id ORDER BY sc.sort_order
         """, tester ? new Object[]{auth.userId} : userParam);
-    send(ex, 200, Map.of("totalScripts", totalScripts, "totalRuns", totalRuns, "recentRuns", recentRuns, "passRate", passRate, "runningCount", running, "recentHistory", recentHistory, "categoryStats", categoryStats));
+    List<Map<String,Object>> attention = db.rows("""
+        WITH history AS (
+          SELECT s.id AS script_id,s.name,er.id AS run_id,er.created_at,er.status AS run_status,
+            eres.status,eres.duration_ms,
+            row_number() OVER(PARTITION BY s.id ORDER BY er.created_at DESC,er.id DESC) AS position,
+            lag(eres.status) OVER(PARTITION BY s.id ORDER BY er.created_at,er.id) AS previous_status,
+            lag(eres.duration_ms) OVER(PARTITION BY s.id ORDER BY er.created_at,er.id) AS previous_duration
+          FROM execution_results eres
+          JOIN execution_runs er ON er.id=eres.run_id
+          JOIN scripts s ON s.id=eres.script_id AND s.is_active
+          WHERE er.run_metadata->>'engine'='playwright'
+            AND eres.status IN ('passed'::result_status,'failed'::result_status,'error'::result_status)
+            AND er.created_at >= now()-interval '90 days'
+            AND (?::int IS NULL OR s.id IN (SELECT script_id FROM script_assignments WHERE user_id=?))
+        )
+        SELECT script_id AS "scriptId",name,
+          count(*) FILTER(WHERE position<=10)::int AS "recentRuns",
+          count(*) FILTER(WHERE position<=10 AND status='passed')::int AS "recentPassed",
+          count(*) FILTER(WHERE position<=10 AND status IN ('failed','error'))::int AS "recentFailed",
+          round(100.0*count(*) FILTER(WHERE position<=10 AND status IN ('failed','error'))/
+            nullif(count(*) FILTER(WHERE position<=10),0),1) AS "failureRate",
+          round(avg(duration_ms) FILTER(WHERE position<=10))::bigint AS "averageDurationMs",
+          round(avg(duration_ms) FILTER(WHERE position BETWEEN 11 AND 20))::bigint AS "previousAverageDurationMs",
+          count(*) FILTER(WHERE position<=10 AND previous_status IS NOT NULL AND status<>previous_status)::int AS "outcomeChanges"
+        FROM history GROUP BY script_id,name
+        HAVING count(*) FILTER(WHERE position<=10)>=3
+        ORDER BY
+          (count(*) FILTER(WHERE position<=10 AND previous_status IS NOT NULL AND status<>previous_status)) DESC,
+          avg(duration_ms) FILTER(WHERE position<=10) DESC
+        LIMIT 12
+        """, tester?auth.userId:null,tester?auth.userId:null);
+    send(ex, 200, Map.of("totalScripts", totalScripts, "totalRuns", totalRuns, "recentRuns", recentRuns, "passRate", passRate, "runningCount", running, "recentHistory", recentHistory, "categoryStats", categoryStats,"scenarioAttention",attention));
   }
 
   protected void executionLogs(HttpExchange ex, int runId) throws IOException, SQLException {

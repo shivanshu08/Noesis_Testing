@@ -86,4 +86,33 @@
       }
     </p-card>
   </div>
+
+  @if ((stats()?.scenarioAttention?.length || 0) > 0) {
+    <div class="scenario-attention-section">
+      <p-card styleClass="chart-card">
+        <div class="trend-card-header">
+          <div>
+            <h3>Scenario health</h3>
+            <p>Recent failures, outcome changes, and run time over the last 10 executions</p>
+          </div>
+          <a pButton [text]="true" routerLink="/scripts" label="View scripts" icon="pi pi-arrow-right" iconPos="right"></a>
+        </div>
+        <div class="attention-list">
+          @for (scenario of stats()?.scenarioAttention; track scenario.scriptId) {
+            <a class="attention-row" [routerLink]="['/scripts', scenario.scriptId, 'configuration']">
+              <span class="attention-name">{{ scenario.name }}</span>
+              <span class="attention-rate">{{ scenario.recentFailed }}/{{ scenario.recentRuns }} failed</span>
+              <span class="attention-duration">
+                {{ scenario.averageDurationMs ? (scenario.averageDurationMs / 1000 | number:'1.0-1') + ' sec avg' : 'Duration unavailable' }}
+              </span>
+              @if (scenario.previousAverageDurationMs && scenario.averageDurationMs > scenario.previousAverageDurationMs * 1.25) {
+                <p-tag severity="warn" value="Slower" />
+              }
+              @if (scenario.outcomeChanges > 0) { <p-tag severity="danger" value="Intermittent" /> }
+            </a>
+          }
+        </div>
+      </p-card>
+    </div>
+  }
 </div>

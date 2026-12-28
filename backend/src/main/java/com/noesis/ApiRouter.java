@@ -99,6 +99,7 @@ class ApiRouter extends GatewayFeature {
       else if (match(path, "/api/suites/(\\d+)/duplicate") && method.equals("POST")) duplicateSuite(ex, auth, id(path));
       else if (match(path, "/api/suites/(\\d+)") && method.equals("DELETE")) deleteSuite(ex, auth, id(path));
       else if (path.equals("/api/execution/run") && method.equals("POST")) run(ex, auth);
+      else if (path.equals("/api/execution/environment-check") && method.equals("POST")) checkEnvironment(ex, auth);
       else if (match(path, "/api/execution/stop/(\\d+)") && method.equals("POST")) stopRun(ex, auth, lastId(path));
       else if (match(path, "/api/execution/pause/(\\d+)") && method.equals("POST")) pauseRun(ex, auth, lastId(path));
       else if (match(path, "/api/execution/resume/(\\d+)") && method.equals("POST")) resumeRun(ex, auth, lastId(path));

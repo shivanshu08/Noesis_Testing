@@ -1195,3 +1195,6 @@
 .retry-preview-row { display: grid; grid-template-columns: minmax(8rem, 1fr) auto; gap: .25rem .75rem; padding: .65rem .8rem; border: 1px solid var(--p-content-border-color); border-radius: .5rem; }
 .retry-preview-reason, .retry-preview-warning { color: var(--p-text-muted-color); font-size: .85rem; }
 .retry-preview-warning { grid-column: 1 / -1; color: var(--p-orange-600); }
+.run-provenance { display: flex; align-items: center; flex-wrap: wrap; gap: .65rem 1rem; padding: .75rem 1rem; border: 1px solid var(--surface-border); border-radius: .75rem; background: var(--surface-card); font-size: .88rem; color: var(--text-color-secondary); }
+.run-provenance span { display: inline-flex; align-items: center; gap: .4rem; }
+.run-provenance a { font-weight: 600; }
