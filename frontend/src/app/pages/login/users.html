@@ -174,8 +174,8 @@
 </div>
 
 <!-- User Dialog (Redesigned) -->
-<p-dialog [(visible)]="userDialog" [style]="{width: '600px'}" [header]="isEdit ? 'Update User Information' : 'Register New User'" 
-          [modal]="true" styleClass="p-fluid noesis-dialog" [draggable]="false" [resizable]="false">
+<p-dialog [(visible)]="userDialog" [style]="{width: '100vw', height: '100vh', maxWidth: '100vw'}" [header]="isEdit ? 'Update User Information' : 'Register New User'" 
+          [modal]="true" styleClass="p-fluid noesis-dialog user-editor-dialog" [draggable]="false" [resizable]="false">
   <div class="dialog-content">
     
     <!-- Profile Header -->

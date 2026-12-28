@@ -51,7 +51,11 @@ h1, h2, h3, h4 {
   display: grid;
   place-items: center;
   pointer-events: none;
-  background: rgb(244 248 255 / .52);
+  background: #f4f8ff;
+}
+
+body:has(.noesis-loading-overlay) .p-datatable-mask {
+  display: none !important;
 }
 
 .noesis-loading-card {
