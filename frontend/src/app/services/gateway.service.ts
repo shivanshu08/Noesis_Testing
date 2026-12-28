@@ -24,7 +24,7 @@ export class GatewayService {
     );
   }
   switchContext(platform: PlatformId, environment: string) {
-    return this.http.post<{token: string; platform: PlatformId; environment: string}>(`${this.url}/switch`, {platform, environment}).pipe(
+    return this.http.post<{token: string; platform: PlatformId; environment: string; role: string}>(`${this.url}/switch`, {platform, environment}).pipe(
       tap(result => this.data.update(data => data && ({
         ...data,
         preferences: {

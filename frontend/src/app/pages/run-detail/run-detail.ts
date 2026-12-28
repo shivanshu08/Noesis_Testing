@@ -394,6 +394,11 @@ export class RunDetail implements OnInit, OnDestroy {
     if (!this.auth.canEdit()) return;
     this.executionService.stopRun(this.runId).subscribe({
       next: () => this.refreshRunData(true),
+      error: (error) => this.messageService.add({
+        severity: 'error',
+        summary: 'Stop Failed',
+        detail: error?.error?.error || 'Could not stop this run.',
+      }),
     });
   }
 

@@ -317,6 +317,16 @@
           <td>
             <div class="action-cell">
               <p-button
+                *ngIf="notification.actionUrl"
+                icon="pi pi-arrow-right"
+                [text]="true"
+                [rounded]="true"
+                size="small"
+                pTooltip="Open"
+                ariaLabel="Open"
+                (onClick)="open(notification)"
+              />
+              <p-button
                 *ngIf="!notification.read"
                 icon="pi pi-check"
                 severity="success"

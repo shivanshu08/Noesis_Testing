@@ -54,7 +54,8 @@ The platform bridges the gap between test automation frameworks (Playwright YAML
 - **On-demand execution** — select scripts or suites and run instantly
 - **Scheduled execution** — cron-based recurring runs and one-time scheduled runs via date picker
 - **Live log updates** — execution output is polled from the Java API while a run is active
-- **Stop running executions** — graceful termination of active runs
+- **Run queue** — one browser run is active at a time, and later runs wait their turn and start by themselves
+- **Stop or cancel** — end the active run, or remove a waiting run from the queue
 - Playwright scenario execution with live step checkpoints
 
 ### 📜 History & Reporting
@@ -68,6 +69,7 @@ The platform bridges the gap between test automation frameworks (Playwright YAML
 - Persistent notification center with read/unread tracking
 - Database-backed notification history with polling sync
 - Severity-based categorization (success, warning, error)
+- Alerts for finished runs, skipped schedules and access requests, each linking to the page concerned
 
 ### 📋 Application Logs
 - Centralized logging of all API requests, system events, and audit trails
@@ -87,6 +89,7 @@ The platform bridges the gap between test automation frameworks (Playwright YAML
 - Admins: full platform access including user management
 - Testers: script execution and suite creation
 - Viewers: read-only dashboard and history access
+- Per-application roles: the role a user holds in Test Automation decides what they can do there, while the account role decides who manages users and the platform
 - Profile settings with password change capability
 
 ---
@@ -311,6 +314,20 @@ The script uses the checkout’s run plans to build ordered sign-in smoke, Passp
 - **Recurring runs** — define cron expressions for automated periodic execution
 - **One-time runs** — schedule a specific date/time for a single execution
 - Managed by the Java backend with database persistence for state tracking
+- A due schedule joins the run queue. If it cannot start, for example because the target is unreachable, that occurrence is skipped, its owner is notified, and the schedule stays active
+- A schedule is skipped while its previous run is still waiting or running
+- Only the person who created a schedule, or an administrator, can pause or delete it
+
+### Run queue
+Runs that are started while another is active wait in order. `EXECUTION_QUEUE_LIMIT` sets how many may wait (20 by default). The queue is held in memory, so a backend restart ends waiting runs and notifies the people who started them.
+
+### Backend tests
+Run `mvn test` in `backend`. The API tests need a dedicated PostgreSQL database whose name ends in `_test`, and Node.js. They are skipped unless `NOESIS_TEST_DB` is set. **All tables in that database are dropped first.**
+
+```powershell
+$env:NOESIS_TEST_DB = "noesis_test"   # DB_HOST, DB_PORT, DB_USER and DB_PASSWORD apply too
+mvn test
+```
 
 ---
 

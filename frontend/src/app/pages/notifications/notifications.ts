@@ -1,6 +1,7 @@
-import { Component, OnInit, signal, computed } from '@angular/core';
+import { Component, OnInit, signal, computed, effect } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
+import { Router } from '@angular/router';
 import { TableModule } from 'primeng/table';
 import { CardModule } from 'primeng/card';
 import { ButtonModule } from 'primeng/button';
@@ -99,12 +100,15 @@ export class Notifications implements OnInit {
   constructor(
     public notificationService: NotificationService,
     private alertOverlay: AlertOverlayService,
-    private messageService: MessageService
-  ) {}
+    private messageService: MessageService,
+    private router: Router
+  ) {
+    // The list arrives after the page opens and refreshes in the background.
+    effect(() => this.applyFilters());
+  }
 
   ngOnInit() {
     this.notificationService.load(30);
-    this.applyFilters();
   }
 
   quickFilterSeverity(severity: string | undefined) {
@@ -238,6 +242,12 @@ export class Notifications implements OnInit {
         });
       },
     });
+  }
+
+  open(notification: AppNotification) {
+    if (!notification.actionUrl) return;
+    if (!notification.read) this.notificationService.markAsRead(notification.id).subscribe({ next: () => this.notificationService.load(30, true) });
+    this.router.navigateByUrl(notification.actionUrl);
   }
 
   markAsRead(notification: AppNotification) {

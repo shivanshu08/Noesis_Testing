@@ -3,7 +3,10 @@ export interface User {
   username: string;
   email: string;
   fullName: string;
+  /** Role in the current application. */
   role: string;
+  /** Role for managing accounts and the platform. */
+  accountRole?: string;
   avatarUrl?: string;
   isLocked?: boolean;
   failedLoginAttempts?: number;
@@ -300,6 +303,8 @@ export interface ExecutionRun {
   runType: string;
   suiteId?: number;
   status: 'queued' | 'running' | 'paused' | 'passed' | 'failed' | 'error' | 'stopped';
+  /** Place in the run queue, starting at 1, while the run is waiting. */
+  queuePosition?: number;
   totalScripts: number;
   passedCount: number;
   failedCount: number;
@@ -451,7 +456,9 @@ export interface ScheduledRun {
   isOneTime?: boolean;
   lastRunAt?: string;
   nextRunAt?: string;
-  createdBy?: string;
+  createdBy?: number;
+  createdByName?: string;
+  canManage?: boolean;
   createdAt: string;
 }
 

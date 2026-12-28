@@ -43,16 +43,13 @@ class AuthFeature extends BackendSupport {
     }
     if (!platform.isBlank() && !hasPlatformAccess(intValue(user.get("id"), 0), platform, environment))
       throw new ApiException(403, "You do not have access to this application in the selected environment.");
-    String sessionRole = str(user.get("role"));
-    if (!platform.isBlank()) {
-      Map<String,Object> entitlement=db.one("SELECT platform_role FROM platform_entitlements WHERE user_id=? AND platform_id=? AND (expires_at IS NULL OR expires_at>NOW())",user.get("id"),platform);
-      if(entitlement!=null && !str(entitlement.get("platformRole")).isBlank()) sessionRole=str(entitlement.get("platformRole"));
-    }
+    String sessionRole = applicationRole(intValue(user.get("id"), 0), platform);
     db.update("UPDATE users SET last_login = NOW(), failed_login_attempts = 0, unlocked_at = NULL, unlocked_by = NULL WHERE id = ?", user.get("id"));
     Map<String, Object> publicUser = userDto(user);
     publicUser.put("role",sessionRole);
+    publicUser.put("accountRole", user.get("role"));
     publicUser.put("platformAccess", effectivePlatforms(intValue(user.get("id"), 0)));
-    if ("tester".equals(user.get("role"))) {
+    if ("tester".equals(sessionRole)) {
       publicUser.put("assignedScriptCount", intValue(db.one("SELECT COUNT(*)::int AS count FROM script_assignments WHERE user_id = ?", user.get("id")).get("count"), 0));
     }
     send(ex, 200, Map.of("token", jwt.create(intValue(user.get("id"), 0), sessionRole, platform, environment), "user", publicUser, "platform", platform, "environment", environment));
@@ -62,6 +59,8 @@ class AuthFeature extends BackendSupport {
     Map<String, Object> user = db.one("SELECT id, username, email, full_name, role, avatar_url, platform_access, is_locked, failed_login_attempts, last_login, created_at FROM users WHERE id = ?", auth.userId);
     if (user == null) throw new ApiException(404, "User not found.");
     Map<String, Object> out = userDto(user);
+    out.put("role", applicationRole(auth.userId, auth.platform));
+    out.put("accountRole", user.get("role"));
     out.put("platformAccess", effectivePlatforms(auth.userId));
     out.put("isLocked", user.get("isLocked"));
     out.put("failedLoginAttempts", user.get("failedLoginAttempts"));

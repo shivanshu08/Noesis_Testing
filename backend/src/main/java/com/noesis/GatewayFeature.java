@@ -109,7 +109,9 @@ class GatewayFeature extends NotificationFeature {
     if (!hasPlatformAccess(auth.userId, platform, environment))
       throw new ApiException(403,"You do not have access to this application environment.");
     db.update("INSERT INTO gateway_preferences(user_id,active_environment,recent_platform) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET active_environment=EXCLUDED.active_environment,recent_platform=EXCLUDED.recent_platform,updated_at=NOW()",auth.userId,environment,platform);
-    audit(auth.userId,"context.switch",platform,environment,Map.of()); send(ex,200,Map.of("token",jwt.create(auth.userId,auth.role,platform,environment),"platform",platform,"environment",environment));
+    audit(auth.userId,"context.switch",platform,environment,Map.of());
+    String role=applicationRole(auth.userId,platform);
+    send(ex,200,Map.of("token",jwt.create(auth.userId,role,platform,environment),"platform",platform,"environment",environment,"role",role));
   }
   protected void gatewayPreferences(HttpExchange ex, Auth auth) throws IOException, SQLException {
     ensureGatewaySchema(); Map<String,Object> body=body(ex);
@@ -129,17 +131,57 @@ class GatewayFeature extends NotificationFeature {
   protected void createAccessRequest(HttpExchange ex, Auth auth) throws IOException, SQLException {
     ensureGatewaySchema(); Map<String,Object> b=body(ex); String platform=str(b.get("platformId")), reason=str(b.get("justification"));
     if (!validPlatform(platform) || reason.length()<10) throw new ApiException(400,"Platform and a meaningful justification are required.");
-    Map<String,Object> row=db.one("INSERT INTO gateway_access_requests(user_id,platform_id,requested_role,environments,justification,temporary_until) VALUES(?,?,?,?::text[],?,?::timestamp) RETURNING id",auth.userId,platform,str(b.getOrDefault("requestedRole","viewer")),arrayLiteral(b.get("environments")),reason,blankNull(b.get("temporaryUntil")));
-    audit(auth.userId,"access.request",platform,null,Map.of("requestId",row.get("id"))); send(ex,201,Map.of("message","Access request submitted.","id",row.get("id")));
+    String role=str(b.getOrDefault("requestedRole","viewer"));
+    if (!List.of("admin","tester","viewer").contains(role)) throw new ApiException(400,"Choose a valid role.");
+    List<String> environments=b.containsKey("environments") ? stringList(b.get("environments")) : List.of("uat");
+    if (environments.isEmpty() || !List.of("development","uat","production").containsAll(environments)) throw new ApiException(400,"Choose a valid environment.");
+    if (db.one("SELECT id FROM gateway_access_requests WHERE user_id=? AND platform_id=? AND status='pending'",auth.userId,platform)!=null)
+      throw new ApiException(409,"You already have a pending request for this application.");
+    Map<String,Object> row=db.one("INSERT INTO gateway_access_requests(user_id,platform_id,requested_role,environments,justification,temporary_until) VALUES(?,?,?,?::text[],?,?::timestamp) RETURNING id",auth.userId,platform,role,arrayLiteral(environments),reason,blankNull(b.get("temporaryUntil")));
+    audit(auth.userId,"access.request",platform,null,Map.of("requestId",row.get("id")));
+    for (var reviewer : db.rows("SELECT id FROM users WHERE role='admin' AND is_active"))
+      notifyUser(intValue(reviewer.get("id"),0),"info","Access request waiting",auth.username+" requested "+role+" access to "+platformName(platform)+".","pi pi-key","Access","/gateway-admin");
+    send(ex,201,Map.of("message","Access request submitted.","id",row.get("id")));
   }
 
   protected void reviewAccessRequest(HttpExchange ex, Auth auth, int id) throws IOException, SQLException {
     admin(auth); ensureGatewaySchema(); Map<String,Object>b=body(ex); String status=str(b.get("status"));
     if (!List.of("approved","rejected").contains(status)) throw new ApiException(400,"Status must be approved or rejected.");
-    Map<String,Object> r=db.one("SELECT * FROM gateway_access_requests WHERE id=?",id); if(r==null) throw new ApiException(404,"Request not found.");
-    db.update("UPDATE gateway_access_requests SET status=?,reviewed_by=?,review_note=?,reviewed_at=NOW() WHERE id=?",status,auth.userId,b.get("reviewNote"),id);
-    if("approved".equals(status)) db.update("INSERT INTO platform_entitlements(user_id,platform_id,platform_role,environments,expires_at,granted_by) VALUES(?,?,?,?,?,?) ON CONFLICT(user_id,platform_id) DO UPDATE SET platform_role=EXCLUDED.platform_role,environments=EXCLUDED.environments,expires_at=EXCLUDED.expires_at,granted_by=EXCLUDED.granted_by",r.get("userId"),r.get("platformId"),r.get("requestedRole"),r.get("environments"),r.get("temporaryUntil"),auth.userId);
+    Map<String,Object> r=db.one("SELECT user_id,platform_id,requested_role FROM gateway_access_requests WHERE id=?",id); if(r==null) throw new ApiException(404,"Request not found.");
+    // The decision and the access it grants are saved together, so a request can never read "approved" without access.
+    try (var connection=db.connection()) {
+      connection.setAutoCommit(false);
+      try (var decide=connection.prepareStatement("""
+              UPDATE gateway_access_requests SET status=?,reviewed_by=?,review_note=?,reviewed_at=NOW() WHERE id=? AND status='pending'
+              """);
+          var grant=connection.prepareStatement("""
+              INSERT INTO platform_entitlements(user_id,platform_id,platform_role,environments,expires_at,granted_by)
+              SELECT user_id,platform_id,requested_role,environments,temporary_until,? FROM gateway_access_requests WHERE id=?
+              ON CONFLICT(user_id,platform_id) DO UPDATE SET platform_role=EXCLUDED.platform_role,
+                environments=EXCLUDED.environments,expires_at=EXCLUDED.expires_at,granted_by=EXCLUDED.granted_by
+              """)) {
+        db.bind(decide,new Object[]{status,auth.userId,b.get("reviewNote"),id});
+        if (decide.executeUpdate()==0) throw new ApiException(409,"This request was already reviewed.");
+        if ("approved".equals(status)) {
+          grant.setInt(1,auth.userId);
+          grant.setInt(2,id);
+          grant.executeUpdate();
+        }
+        connection.commit();
+      } catch (SQLException|RuntimeException e) {
+        connection.rollback();
+        throw e;
+      }
+    }
+    boolean approved="approved".equals(status);
+    notifyUser(intValue(r.get("userId"),0),approved?"success":"warn","Access request "+status,
+        "Your request for "+str(r.get("requestedRole"))+" access to "+platformName(str(r.get("platformId")))+" was "+status+".",
+        approved?"pi pi-check":"pi pi-times","Access","/my-apps");
     audit(auth.userId,"access."+status,str(r.get("platformId")),null,Map.of("requestId",id,"userId",r.get("userId"))); send(ex,200,message("Access request "+status+"."));
+  }
+
+  private String platformName(String id) {
+    return switch (id) { case "test-automation" -> "Test Automation"; case "csd-studio" -> "CSD Studio"; default -> "Tenant Provisioning"; };
   }
 
   protected void gatewayAdmin(HttpExchange ex, Auth auth) throws IOException, SQLException {

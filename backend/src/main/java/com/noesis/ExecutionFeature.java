@@ -48,7 +48,8 @@ class ExecutionFeature extends SuiteManagementFeature {
     if (scripts.isEmpty()) throw new ApiException(400, "No valid active scripts found.");
     String runName = str(b.get("suiteName")).isBlank() ? "Run " + Instant.now().toString().replace('T', ' ').substring(0, 19) : str(b.get("suiteName"));
     int runId=startPlaywrightRun(runName,scripts,b,auth.userId,plan,profile,null);
-    send(ex, 201, Map.of("runId", runId, "message", "Execution started.", "totalScripts", scripts.size(), "resolvedScriptIds", plan.orderedScriptIds, "autoIncludedDependencyIds", plan.autoIncludedDependencyIds));
+    int queuePosition = queuedRunIds.indexOf(runId) + 1;
+    send(ex, 201, Map.of("runId", runId, "queuePosition", queuePosition, "message", queuePosition > 0 ? "Execution queued." : "Execution started.", "totalScripts", scripts.size(), "resolvedScriptIds", plan.orderedScriptIds, "autoIncludedDependencyIds", plan.autoIncludedDependencyIds));
   }
 
   private String dependencyProfile(int suiteId) throws SQLException {
@@ -214,6 +215,15 @@ class ExecutionFeature extends SuiteManagementFeature {
     }
     synchronized(playwrightControls) {
       var run=playwrightControls.get(id);
+      var waiting=playwrightQueue.get(id);
+      if(waiting!=null) {
+        if(!"stop".equals(operation)) throw new ApiException(409,"This run is still waiting in the queue.");
+        waiting.cancelQueued();
+        playwrightQueue.remove(id);
+        queuedRunIds=List.copyOf(playwrightQueue.keySet());
+        send(ex,200,message("Removed from the run queue."));
+        return;
+      }
       if(run==null) throw new ApiException(409,"This run has no active Playwright process.");
       String detail;
       try {
@@ -262,6 +272,7 @@ class ExecutionFeature extends SuiteManagementFeature {
         """ + where + " ORDER BY er.created_at DESC LIMIT ? OFFSET ?", params.toArray());
     for (Map<String, Object> row : rows) {
       row.put("runMetadata", enrichRunListMetadata(row));
+      putQueuePosition(row);
       shapeRunResponse(row);
     }
     send(ex, 200, rows);
@@ -293,14 +304,7 @@ class ExecutionFeature extends SuiteManagementFeature {
     reconcileFinishedRunIfNeeded(id);
     Map<String, Object> run = db.one("SELECT er.*, u.full_name AS triggered_by_name FROM execution_runs er LEFT JOIN users u ON er.triggered_by = u.id WHERE er.id = ?", id);
     if (run == null) throw new ApiException(404, "Run not found.");
-    if ("tester".equals(auth.role)) {
-      int visible = intValue(db.one("""
-          SELECT COUNT(*)::int AS count
-          FROM execution_results eres
-          WHERE eres.run_id = ? AND eres.script_id IN (SELECT script_id FROM script_assignments WHERE user_id = ?)
-          """, id, auth.userId).get("count"), 0);
-      if (visible == 0) throw new ApiException(403, "Access denied: You are not assigned to any scripts in this execution run.");
-    }
+    requireRunAccess(auth, id);
     List<Map<String, Object>> results = db.rows("""
         SELECT eres.*, s.name AS script_name, s.class_name, prerequisite.name AS blocked_by_name
         FROM execution_results eres JOIN scripts s ON eres.script_id = s.id
@@ -319,8 +323,20 @@ class ExecutionFeature extends SuiteManagementFeature {
     run.put("results", results);
     run.put("failureGroups", failureGroups(results));
     run.put("runMetadata", enrichRunMetadata(run));
+    putQueuePosition(run);
     shapeRunResponse(run);
     send(ex, 200, run);
+  }
+
+  /** Testers may open a run when at least one of its scenarios is assigned to them. */
+  private void requireRunAccess(Auth auth, int runId) throws SQLException {
+    if (!"tester".equals(auth.role)) return;
+    int visible = intValue(db.one("""
+        SELECT COUNT(*)::int AS count
+        FROM execution_results eres
+        WHERE eres.run_id = ? AND eres.script_id IN (SELECT script_id FROM script_assignments WHERE user_id = ?)
+        """, runId, auth.userId).get("count"), 0);
+    if (visible == 0) throw new ApiException(403, "Access denied: You are not assigned to any scripts in this execution run.");
   }
 
   protected List<Map<String, Object>> failureGroups(List<Map<String, Object>> results) {
@@ -375,6 +391,11 @@ class ExecutionFeature extends SuiteManagementFeature {
         .trim();
     if (normalized.isBlank()) return "unclassified failure";
     return trim(normalized, 140);
+  }
+
+  private void putQueuePosition(Map<String, Object> run) {
+    int position = queuedRunIds.indexOf(intValue(run.get("id"), 0)) + 1;
+    if (position > 0) run.put("queuePosition", position);
   }
 
   protected void shapeRunResponse(Map<String, Object> run) {
@@ -457,11 +478,13 @@ class ExecutionFeature extends SuiteManagementFeature {
     send(ex, 200, Map.of("totalScripts", totalScripts, "totalRuns", totalRuns, "recentRuns", recentRuns, "passRate", passRate, "runningCount", running, "recentHistory", recentHistory, "categoryStats", categoryStats,"scenarioAttention",attention));
   }
 
-  protected void executionLogs(HttpExchange ex, int runId) throws IOException, SQLException {
+  protected void executionLogs(HttpExchange ex, Auth auth, int runId) throws IOException, SQLException {
+    requireRunAccess(auth, runId);
     send(ex, 200, db.rows("SELECT id, run_id, log_level AS level, message, timestamp FROM execution_logs WHERE run_id = ? ORDER BY timestamp ASC, id ASC", runId));
   }
 
   protected void artifacts(HttpExchange ex, Auth auth, int runId) throws IOException, SQLException {
+    requireRunAccess(auth, runId);
     if(db.one("SELECT id FROM execution_runs WHERE id=? AND run_metadata->>'engine'='playwright'",runId)!=null) {
       String sql = "SELECT id, run_id, script_id, artifact_type, file_name, file_size_bytes, mime_type, created_at FROM execution_artifacts WHERE run_id=?";
       var rows = "tester".equals(auth.role)
@@ -701,6 +724,7 @@ class ExecutionFeature extends SuiteManagementFeature {
   }
 
   protected void mailArtifacts(HttpExchange ex, Auth auth) throws IOException, SQLException {
+    edit(auth);
     if (!Boolean.parseBoolean(env.value("MAIL_ENABLED", "false"))) throw new ApiException(503, "Mail is disabled.");
     if (env.value("SMTP_HOST", "").isBlank() || env.value("SMTP_USER", "").isBlank() || env.value("SMTP_PASSWORD", "").isBlank()) {
       throw new ApiException(503, "SMTP is not configured.");
@@ -768,24 +792,43 @@ class ExecutionFeature extends SuiteManagementFeature {
     send(ex, 201, created);
   }
 
-  protected void schedules(HttpExchange ex) throws IOException, SQLException {
-    send(ex, 200, db.rows("SELECT sr.*, u.full_name AS created_by_name FROM scheduled_runs sr LEFT JOIN users u ON sr.created_by = u.id ORDER BY sr.created_at DESC"));
+  protected void schedules(HttpExchange ex, Auth auth) throws IOException, SQLException {
+    send(ex, 200, db.rows("""
+        SELECT sr.*, u.full_name AS created_by_name, (? OR (? AND COALESCE(sr.created_by = ?, FALSE))) AS can_manage
+        FROM scheduled_runs sr LEFT JOIN users u ON sr.created_by = u.id ORDER BY sr.created_at DESC
+        """, "admin".equals(auth.role), "tester".equals(auth.role), auth.userId));
+  }
+
+  /** Administrators manage every schedule. Testers manage the ones they created. */
+  private Map<String, Object> manageableSchedule(Auth auth, int id) throws SQLException {
+    edit(auth);
+    var schedule = db.one("SELECT * FROM scheduled_runs WHERE id = ?", id);
+    if (schedule == null) throw new ApiException(404, "Schedule not found.");
+    if (!"admin".equals(auth.role) && intValue(schedule.get("createdBy"), 0) != auth.userId)
+      throw new ApiException(403, "Only an administrator or the person who created this schedule can change it.");
+    return schedule;
   }
 
   protected void updateSchedule(HttpExchange ex, Auth auth, int id) throws IOException, SQLException {
-    edit(auth);
+    var current = manageableSchedule(auth, id);
     Map<String, Object> b = body(ex);
-    Object nextRunAt = b.containsKey("cronExpression") || b.containsKey("isOneTime")
-        ? nextRunAt(str(b.get("cronExpression")), Boolean.TRUE.equals(b.getOrDefault("isOneTime", false)))
-        : null;
-    if (b.containsKey("cronExpression") && nextRunAt == null) throw new ApiException(400, "Invalid cron expression.");
-    db.update("UPDATE scheduled_runs SET name = COALESCE(?, name), cron_expression = COALESCE(?, cron_expression), is_active = COALESCE(?, is_active), environment = COALESCE(?, environment), description = COALESCE(?, description), is_one_time = COALESCE(?, is_one_time), next_run_at = COALESCE(?, next_run_at) WHERE id = ?",
-        b.get("name"), b.get("cronExpression"), b.get("isActive"), b.get("environment"), b.get("description"), b.get("isOneTime"), nextRunAt, id);
+    String cron = str(b.getOrDefault("cronExpression", current.get("cronExpression")));
+    boolean oneTime = Boolean.TRUE.equals(b.getOrDefault("isOneTime", current.get("isOneTime")));
+    boolean active = !Boolean.FALSE.equals(b.getOrDefault("isActive", current.get("isActive")));
+    boolean timingChanged = b.containsKey("cronExpression") || b.containsKey("isOneTime");
+    boolean activated = active && !Boolean.TRUE.equals(current.get("isActive"));
+    if (activated && oneTime && !timingChanged && current.get("lastRunAt") != null)
+      throw new ApiException(409, "This one-time schedule has already run. Create a new one for another date.");
+    // A schedule that was off keeps an old due time, so resuming it must look ahead instead of running at once.
+    Object nextRunAt = timingChanged || activated ? nextRunAt(cron, oneTime) : null;
+    if ((timingChanged || activated) && nextRunAt == null) throw new ApiException(400, "Invalid cron expression.");
+    db.update("UPDATE scheduled_runs SET name = COALESCE(?, name), cron_expression = ?, is_active = ?, environment = COALESCE(?, environment), description = COALESCE(?, description), is_one_time = ?, next_run_at = COALESCE(?, next_run_at) WHERE id = ?",
+        b.get("name"), cron, active, b.get("environment"), b.get("description"), oneTime, nextRunAt, id);
     send(ex, 200, message("Schedule updated."));
   }
 
   protected void deleteSchedule(HttpExchange ex, Auth auth, int id) throws IOException, SQLException {
-    edit(auth);
+    manageableSchedule(auth, id);
     db.update("DELETE FROM scheduled_runs WHERE id = ?", id);
     send(ex, 200, message("Schedule deleted."));
   }
@@ -798,15 +841,17 @@ class ExecutionFeature extends SuiteManagementFeature {
   }
 
   protected void initScheduler() {
-    scheduleExecutor.scheduleWithFixedDelay(this::runDueSchedulesSafely, 10, 60, TimeUnit.SECONDS);
+    scheduleExecutor.scheduleWithFixedDelay(this::runDueSchedules, 10, 60, TimeUnit.SECONDS);
   }
 
   protected void shutdownScheduler() {
+    shuttingDown = true;
     scheduleExecutor.shutdownNow();
   }
 
-  private void runDueSchedulesSafely() {
+  protected synchronized void runDueSchedules() {
     try {
+      startNextQueuedRun();
       for (Map<String, Object> schedule : db.rows("""
           SELECT * FROM scheduled_runs
           WHERE is_active = TRUE AND next_run_at IS NOT NULL AND next_run_at <= NOW()
@@ -816,13 +861,37 @@ class ExecutionFeature extends SuiteManagementFeature {
         ensurePlaywrightCatalog();
         try { executeScheduledRun(schedule); }
         catch (ApiException invalid) {
-          db.update("UPDATE scheduled_runs SET is_active=FALSE, next_run_at=NULL WHERE id=?",schedule.get("id"));
-          db.update("INSERT INTO app_logs (severity,module,action,status,message) VALUES ('ERROR','scheduler','SCHEDULE_INVALID','FAILED',?)",invalid.getMessage());
+          // The tenant, checkout or YAML may be fixed before the next occurrence, so a recurring schedule stays active.
+          skipScheduledRun(schedule, invalid.getMessage(), true);
         }
       }
     } catch (Exception e) {
       try { db.update("INSERT INTO app_logs (severity, module, action, status, message) VALUES ('ERROR', 'scheduler', 'SCHEDULE_SCAN', 'FAILED', ?)", e.getMessage()); } catch (Exception ignored) {}
     }
+  }
+
+  /** Moves a schedule past the current occurrence. One-time schedules are finished after it. */
+  private void advanceSchedule(Map<String, Object> schedule, boolean ran) throws SQLException {
+    Object next = Boolean.TRUE.equals(schedule.get("isOneTime")) ? null : nextRunAt(str(schedule.get("cronExpression")), false);
+    db.update("UPDATE scheduled_runs SET last_run_at = CASE WHEN ? THEN NOW() ELSE last_run_at END, next_run_at = ?, is_active = ? WHERE id = ?",
+        ran, next, next != null, schedule.get("id"));
+  }
+
+  private void skipScheduledRun(Map<String, Object> schedule, String reason, boolean notifyOwner) throws IOException, SQLException {
+    advanceSchedule(schedule, false);
+    if (notifyOwner) logSkippedSchedule(schedule, reason);
+    else saveSkipLog(schedule, reason);
+  }
+
+  private void logSkippedSchedule(Map<String, Object> schedule, String reason) throws IOException, SQLException {
+    saveSkipLog(schedule, reason);
+    notifyUser(intValue(schedule.get("createdBy"), 0), "warn", "Scheduled run skipped",
+        "\"" + str(schedule.get("name")) + "\" did not run. " + reason, "pi pi-calendar-times", "Schedule", "/runner");
+  }
+
+  private void saveSkipLog(Map<String, Object> schedule, String reason) throws IOException, SQLException {
+    db.update("INSERT INTO app_logs (severity, module, action, status, message, metadata) VALUES ('WARN', 'scheduler', 'SCHEDULED_RUN_SKIPPED', 'FAILED', ?, ?::jsonb)",
+        "Scheduled run \"" + str(schedule.get("name")) + "\" skipped. " + reason, json(Map.of("scheduleId", schedule.get("id"))));
   }
 
   protected void executeScheduledRun(Map<String, Object> schedule) throws SQLException, IOException {
@@ -837,34 +906,34 @@ class ExecutionFeature extends SuiteManagementFeature {
     String profile = dependencyProfile(suiteId);
     ScriptExecutionPlan plan = resolveScriptExecutionPlan(scriptIds, catalogDependencies(profile));
     if (!plan.missingScriptIds.isEmpty() || plan.orderedScriptIds.isEmpty()) {
-      db.update("INSERT INTO app_logs (severity, module, action, status, message, metadata) VALUES ('WARN', 'scheduler', 'SCHEDULED_RUN_SKIPPED', 'FAILED', ?, ?::jsonb)",
-          "Scheduled run skipped because scripts are missing or inactive.", json(Map.of("scheduleId", scheduleId, "missingScriptIds", plan.missingScriptIds)));
-      db.update("UPDATE scheduled_runs SET last_run_at = NOW(), next_run_at = ? WHERE id = ?", nextRunAt(str(schedule.get("cronExpression")), Boolean.TRUE.equals(schedule.get("isOneTime"))), scheduleId);
+      skipScheduledRun(schedule, "Some scripts or prerequisites are missing or inactive.", true);
       return;
     }
     List<Map<String, Object>> scripts = scriptsForExecution(plan.orderedScriptIds);
     String runName = "[Scheduled] " + str(schedule.get("name")) + " - " + Instant.now().toString().replace('T', ' ').substring(0, 19);
     int userId = intValue(schedule.get("createdBy"),0);
-    var owner=db.one("select role,is_active from users where id=?",userId);
+    var owner=db.one("select " + TEST_AUTOMATION_ROLE + " as role,u.is_active from users u where u.id=?",userId);
     if(owner==null||!Boolean.TRUE.equals(owner.get("isActive"))
         || !hasPlatformAccess(userId, "test-automation", "")
         || !("admin".equals(owner.get("role"))||"tester".equals(owner.get("role"))&&hasAssignedScripts(userId,plan.orderedScriptIds))) {
       db.update("update scheduled_runs set is_active=false,next_run_at=null where id=?",scheduleId);
+      logSkippedSchedule(schedule, "Its owner no longer has access to every scenario, so the schedule was turned off.");
+      return;
+    }
+    if (db.one("SELECT id FROM execution_runs WHERE status IN ('queued','running','paused') AND run_metadata->>'scheduleId'=? LIMIT 1", String.valueOf(scheduleId)) != null) {
+      skipScheduledRun(schedule, "The previous run of this schedule has not finished.", false);
       return;
     }
     int runId;
     synchronized(playwrightControls) {
-      if(!playwrightControls.isEmpty()) return;
+      if(runQueueFull()) return; // Still due, so the next scan tries again.
       var request = new LinkedHashMap<>(schedule);
       if (schedule.get("playwrightOptions") instanceof Map<?,?> options)
         options.forEach((key,value)->request.put(str(key),value));
-      runId=startPlaywrightRun(runName,scripts,request,userId,plan,profile,null);
+      request.put("scheduleId", scheduleId);
+      runId=startPlaywrightRun(trim(runName, 200),scripts,request,userId,plan,profile,null);
     }
-    if (Boolean.TRUE.equals(schedule.get("isOneTime"))) {
-      db.update("UPDATE scheduled_runs SET last_run_at = NOW(), next_run_at = NULL, is_active = FALSE WHERE id = ?", scheduleId);
-    } else {
-      db.update("UPDATE scheduled_runs SET last_run_at = NOW(), next_run_at = ? WHERE id = ?", nextRunAt(str(schedule.get("cronExpression")), false), scheduleId);
-    }
+    advanceSchedule(schedule, true);
     db.update("INSERT INTO app_logs (severity, module, action, status, message, metadata) VALUES ('INFO', 'scheduler', 'SCHEDULED_RUN_TRIGGERED', 'SUCCESS', ?, ?::jsonb)",
         "Scheduled run \"" + str(schedule.get("name")) + "\" triggered. Run ID: " + runId, json(Map.of("scheduleId", scheduleId, "runId", runId, "scriptCount", scripts.size())));
   }

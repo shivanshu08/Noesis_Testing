@@ -70,6 +70,16 @@
     scrollbar-width: none;
   }
 
+  .nav-count {
+    margin-left: auto;
+    padding: 1px 8px;
+    border-radius: 999px;
+    background: var(--noesis-primary);
+    color: #fff;
+    font-size: 0.72rem;
+    font-weight: 600;
+  }
+
   .nav-item {
     display: flex;
     align-items: center;

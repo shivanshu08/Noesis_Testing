@@ -54,16 +54,20 @@ export class MainLayout implements OnInit, OnDestroy {
 
   navItems = computed(() => {
     const product = this.activeProduct();
-    const adminItems = this.auth.isAdmin() ? [
-      { label: 'User Management', icon: 'pi pi-users', route: '/users' },
-    ] : [];
+    const sharedItems = [
+      { label: 'Notifications', icon: 'pi pi-bell', route: '/notifications' },
+      ...(this.auth.isAccountAdmin() ? [
+        { label: 'User Management', icon: 'pi pi-users', route: '/users' },
+        { label: 'Platform Administration', icon: 'pi pi-shield', route: '/gateway-admin' },
+      ] : []),
+    ];
     if (product) {
       return [
         { label: product === 'csd-studio' ? 'CSD Studio' : 'Tenant Provisioning', icon: product === 'csd-studio' ? 'pi pi-file-edit' : 'pi pi-cog', route: '/product/' + product },
-        ...adminItems,
+        ...sharedItems,
       ];
     }
-    if (!this.auth.user()?.platformAccess?.includes('test-automation')) return adminItems;
+    if (!this.auth.user()?.platformAccess?.includes('test-automation')) return sharedItems;
 
     const items = [
       { label: 'Dashboard', icon: 'pi pi-home', route: '/dashboard' },
@@ -77,7 +81,7 @@ export class MainLayout implements OnInit, OnDestroy {
 
       items.push({ label: 'History', icon: 'pi pi-history', route: '/history' });
 
-    return [...items, ...adminItems];
+    return [...items, ...sharedItems];
   });
 
   profileVisible = false;

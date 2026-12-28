@@ -13,6 +13,7 @@ final class PlaywrightRun {
   private final ExecutionSupportFeature api;
   final int id;
   private final String name;
+  private final int userId;
   private final Path root;
   private final Map<String,Object> options;
   private final List<Map<String,Object>> scripts;
@@ -23,9 +24,9 @@ final class PlaywrightRun {
   private int scriptId;
   private String previousProgress = "";
 
-  PlaywrightRun(ExecutionSupportFeature api,int id,String name,Path root,Map<String,Object> options,List<Map<String,Object>> scripts,
+  PlaywrightRun(ExecutionSupportFeature api,int id,String name,int userId,Path root,Map<String,Object> options,List<Map<String,Object>> scripts,
       Map<Integer,List<Integer>> dependencies) {
-    this.api=api; this.id=id; this.name=name; this.root=root; this.options=options; this.scripts=scripts;
+    this.api=api; this.id=id; this.name=name; this.userId=userId; this.root=root; this.options=options; this.scripts=scripts;
     this.dependencies = dependencies;
   }
 
@@ -90,7 +91,10 @@ final class PlaywrightRun {
           if(stopped) api.db.update("update execution_results set status='skipped',completed_at=now() where run_id=? and status in ('running','paused','queued')",id);
           finish();
         } catch(Exception e){e.printStackTrace();}
-        finally {api.playwrightControls.remove(id);}
+        finally {
+          api.playwrightControls.remove(id);
+          api.startNextQueuedRun();
+        }
       }
     }
   }
@@ -263,12 +267,23 @@ final class PlaywrightRun {
         run_metadata=run_metadata||?::jsonb where id=?
         """,status,passed,failed,errors,skipped,api.json(Map.of("finalStatus",status,"pauseSupported",false,"pauseRequested",false,"resultSummary",counts)),id);
     api.logExecution(id,"INFO","Execution "+status+": "+passed+" passed, "+failed+" failed, "+errors+" errors, "+skipped+" skipped.");
+    if(!stopped) api.notifyUser(userId,status.equals("passed")?"success":"error",
+        status.equals("passed")?"Execution Passed":"Execution Failed",
+        name+": "+passed+" passed, "+failed+" failed, "+errors+" errors, "+skipped+" skipped.",
+        status.equals("passed")?"pi pi-check":"pi pi-bolt","Test Run","/run/"+id);
     if(!stopped) api.executionExecutor.execute(()->api.sendExecutionCompletionMail(id,name,status,new BackendSupport.ResultSummary(passed,failed,errors,skipped),null));
   }
 
   void stop() throws SQLException {
     stopped=true; terminate();
     api.logExecution(id,"WARN","Stop requested by operator.");
+  }
+  /** Ends a run that is still waiting and has no browser process. */
+  void cancelQueued() throws IOException,SQLException {
+    stopped=true;
+    api.db.update("update execution_results set status='skipped',completed_at=now() where run_id=? and status='queued'",id);
+    api.logExecution(id,"WARN","Removed from the run queue by operator.");
+    finish();
   }
   private void terminate() {
     if(process!=null && process.isAlive()) api.terminateProcessTree(process,1500);

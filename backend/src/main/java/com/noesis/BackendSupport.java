@@ -220,6 +220,33 @@ class BackendSupport {
         """, platform, platform, environment, environment, userId);
     return access != null && Boolean.TRUE.equals(access.get("allowed"));
   }
+
+  /** The role an account holds inside one application. A current application role replaces the account role there. */
+  protected static final String APPLICATION_ROLE = """
+      COALESCE((SELECT e.platform_role FROM platform_entitlements e
+        WHERE e.user_id=u.id AND e.platform_id='%s' AND e.platform_role IN ('admin','tester','viewer')
+          AND (e.expires_at IS NULL OR e.expires_at>NOW())), u.role::text)
+      """;
+  protected static final String TEST_AUTOMATION_ROLE = APPLICATION_ROLE.formatted("test-automation");
+
+  /** Sessions without a selected application use the Test Automation role, because they may open that workspace. */
+  protected String applicationRole(int userId, String platform) throws SQLException {
+    String application = PLATFORM_IDS.contains(str(platform)) ? platform : "test-automation";
+    var row = db.one("SELECT " + APPLICATION_ROLE.formatted(application) + " AS role FROM users u WHERE u.id=?", userId);
+    return row == null ? "" : str(row.get("role"));
+  }
+
+  /** Best effort: a notification must never break the action that caused it. */
+  protected void notifyUser(int userId, String severity, String summary, String detail, String icon, String category, String actionUrl) {
+    if (userId <= 0) return;
+    try {
+      db.update("INSERT INTO notifications (user_id,severity,summary,detail,icon,source,category,action_url) VALUES (?,?,?,?,?,'System',?,?)",
+          userId, severity, trim(summary, 255), detail, icon, category, actionUrl);
+    } catch (SQLException e) {
+      System.err.println("Could not save notification: " + e.getMessage());
+    }
+  }
+
   protected Auth auth(HttpExchange ex) throws IOException, SQLException {
     String header = ex.getRequestHeaders().getFirst("Authorization");
     if (header == null || !header.startsWith("Bearer ")) {
@@ -572,6 +599,8 @@ class BackendSupport {
     Auth(int userId, String role, String username, String platform, String environment) {
       this.userId = userId; this.role = role; this.username = username; this.platform = platform; this.environment = environment;
     }
+
+    Auth withRole(String applicationRole) { return new Auth(userId, applicationRole, username, platform, environment); }
   }
 
   static final class MultipartFile {

@@ -6,7 +6,7 @@
     </a>
     <div class="apps-tools">
       <a class="apps-link" routerLink="/my-apps"><i class="pi pi-th-large" aria-hidden="true"></i> My Apps</a>
-      @if (auth.isAdmin()) {
+      @if (auth.isAccountAdmin()) {
         <a class="apps-link" routerLink="/users"><i class="pi pi-users" aria-hidden="true"></i> User Management</a>
       }
       <label class="app-search">

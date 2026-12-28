@@ -52,6 +52,7 @@ class ApiRouter extends GatewayFeature {
           throw new ApiException(403, "This session is scoped to a different workspace.");
         if (!hasPlatformAccess(auth.userId, "test-automation", str(auth.environment)))
           throw new ApiException(403, "You do not have access to Test Automation.");
+        auth = auth.withRole(applicationRole(auth.userId, "test-automation"));
       }
 
       if (path.equals("/api/auth/me") && method.equals("GET")) me(ex, auth);
@@ -116,22 +117,22 @@ class ApiRouter extends GatewayFeature {
       else if (match(path, "/api/execution/runs/(\\d+)/retry") && method.equals("GET")) previewRetry(ex, auth, id(path));
       else if (match(path, "/api/execution/runs/(\\d+)/retry") && method.equals("POST")) retryFailed(ex, auth, id(path));
       else if (path.equals("/api/execution/stats") && method.equals("GET")) stats(ex, auth);
-      else if (match(path, "/api/execution/logs/(\\d+)") && method.equals("GET")) executionLogs(ex, lastId(path));
+      else if (match(path, "/api/execution/logs/(\\d+)") && method.equals("GET")) executionLogs(ex, auth, lastId(path));
       else if (match(path, "/api/execution/runs/(\\d+)/artifacts") && method.equals("GET")) artifacts(ex, auth, lastId(path));
       else if (match(path, "/api/execution/artifacts/(\\d+)/download") && method.equals("GET")) artifactDownload(ex, auth, id(path));
       else if (match(path, "/api/execution/artifacts/(\\d+)/trace-view") && method.equals("POST")) openTrace(ex, auth, id(path));
       else if (match(path, "/api/execution/runs/(\\d+)/artifacts/mail") && method.equals("POST")) mailArtifacts(ex, auth);
       else if (path.equals("/api/execution/schedule") && method.equals("POST")) createSchedule(ex, auth);
-      else if (path.equals("/api/execution/schedules") && method.equals("GET")) schedules(ex);
+      else if (path.equals("/api/execution/schedules") && method.equals("GET")) schedules(ex, auth);
       else if (match(path, "/api/execution/schedules/(\\d+)") && method.equals("PUT")) updateSchedule(ex, auth, lastId(path));
       else if (match(path, "/api/execution/schedules/(\\d+)") && method.equals("DELETE")) deleteSchedule(ex, auth, lastId(path));
       else if (path.equals("/api/notifications") && method.equals("GET")) notifications(ex, auth, query);
       else if (path.equals("/api/notifications") && method.equals("POST")) createNotification(ex, auth);
       else if (path.equals("/api/notifications/read") && method.equals("PUT")) readNotifications(ex, auth);
-      else if (path.equals("/api/notifications/mark-read") && method.equals("POST")) markNotifications(ex);
-      else if (path.equals("/api/notifications/delete-multiple") && method.equals("POST")) deleteNotifications(ex);
-      else if (match(path, "/api/notifications/(\\d+)/read") && method.equals("PUT")) readNotification(ex, lastId(path));
-      else if (match(path, "/api/notifications/(\\d+)") && method.equals("DELETE")) deleteNotification(ex, lastId(path));
+      else if (path.equals("/api/notifications/mark-read") && method.equals("POST")) markNotifications(ex, auth);
+      else if (path.equals("/api/notifications/delete-multiple") && method.equals("POST")) deleteNotifications(ex, auth);
+      else if (match(path, "/api/notifications/(\\d+)/read") && method.equals("PUT")) readNotification(ex, auth, lastId(path));
+      else if (match(path, "/api/notifications/(\\d+)") && method.equals("DELETE")) deleteNotification(ex, auth, lastId(path));
       else if (path.equals("/api/notifications") && method.equals("DELETE")) clearNotifications(ex, auth);
       else send(ex, 404, error("API endpoint not found."));
     } catch (PreflightRejected validation) {

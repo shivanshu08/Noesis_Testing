@@ -697,11 +697,11 @@ class ScriptManagementFeature extends ExecutionSupportFeature {
   protected void assignments(HttpExchange ex, Auth auth) throws IOException, SQLException {
     admin(auth);
     List<Map<String, Object>> users = db.rows("""
-        SELECT u.id AS user_id, u.username, u.full_name, u.role
+        SELECT u.id AS user_id, u.username, u.full_name, 'tester' AS role
         FROM users u
-        WHERE u.role = 'tester'
+        WHERE %s = 'tester'
         ORDER BY u.username
-        """);
+        """.formatted(TEST_AUTOMATION_ROLE));
     for (Map<String, Object> user : users) {
       user.put("assignments", db.rows("""
           SELECT sa.script_id, s.name AS script_name, sa.assigned_at, ab.full_name AS assigned_by_name

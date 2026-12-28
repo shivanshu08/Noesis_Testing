@@ -116,7 +116,7 @@ export class PlatformLauncher implements OnInit {
       finalize(() => this.switching.set(false)), takeUntilDestroyed(this.destroyRef),
     ).subscribe({
       next: response => {
-        this.auth.applyContextToken(response.token);
+        this.auth.applyContextToken(response.token, response.role);
         void this.router.navigate([platform.destination]);
       },
       error: error => this.messages.add({severity: 'error', summary: 'Unable to open application', detail: error.error?.error}),

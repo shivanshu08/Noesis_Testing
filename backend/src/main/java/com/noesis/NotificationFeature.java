@@ -14,23 +14,37 @@ class NotificationFeature extends ExecutionFeature {
 
   protected void createNotification(HttpExchange ex, Auth auth) throws IOException, SQLException {
     Map<String, Object> b = body(ex);
-    Object targetUser = b.get("user_id") == null ? auth.userId : b.get("user_id");
+    int targetUser = intValue(b.get("user_id"), auth.userId);
+    if (targetUser != auth.userId) admin(auth);
     send(ex, 200, db.one("INSERT INTO notifications (user_id, severity, summary, detail, icon, source, category, action_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id, created_at",
         targetUser, b.get("severity"), b.get("summary"), b.get("detail"), b.get("icon"), b.getOrDefault("source", "System"), b.getOrDefault("category", "General"), b.get("action_url")));
   }
 
-  protected void readNotification(HttpExchange ex, int id) throws IOException, SQLException { db.update("UPDATE notifications SET is_read = TRUE WHERE id = ?", id); send(ex, 200, Map.of("success", true)); }
-  protected void deleteNotification(HttpExchange ex, int id) throws IOException, SQLException { db.update("DELETE FROM notifications WHERE id = ?", id); send(ex, 200, Map.of("success", true)); }
-  protected void readNotifications(HttpExchange ex, Auth auth) throws IOException, SQLException { db.update("UPDATE notifications SET is_read = TRUE WHERE user_id = ? OR user_id IS NULL", auth.userId); send(ex, 200, Map.of("success", true)); }
-  protected void clearNotifications(HttpExchange ex, Auth auth) throws IOException, SQLException { int n = db.update("DELETE FROM notifications WHERE user_id = ? OR user_id IS NULL", auth.userId); send(ex, 200, Map.of("success", true, "deleted", n)); }
-  protected void markNotifications(HttpExchange ex) throws IOException, SQLException { updateNotificationIds(ex, "UPDATE notifications SET is_read = TRUE WHERE id IN (", "updated"); }
-  protected void deleteNotifications(HttpExchange ex) throws IOException, SQLException { updateNotificationIds(ex, "DELETE FROM notifications WHERE id IN (", "deleted"); }
+  /** People manage their own notifications. Only administrators can remove one that was sent to everyone. */
+  private static final String OWN_NOTIFICATION = "(user_id = ? OR (user_id IS NULL AND ?))";
 
-  protected void updateNotificationIds(HttpExchange ex, String prefix, String countKey) throws IOException, SQLException {
+  protected void readNotification(HttpExchange ex, Auth auth, int id) throws IOException, SQLException {
+    int updated = db.update("UPDATE notifications SET is_read = TRUE WHERE id = ? AND " + OWN_NOTIFICATION, id, auth.userId, true);
+    send(ex, 200, Map.of("success", true, "updated", updated));
+  }
+  protected void deleteNotification(HttpExchange ex, Auth auth, int id) throws IOException, SQLException {
+    int deleted = db.update("DELETE FROM notifications WHERE id = ? AND " + OWN_NOTIFICATION, id, auth.userId, "admin".equals(auth.role));
+    send(ex, 200, Map.of("success", true, "deleted", deleted));
+  }
+  protected void readNotifications(HttpExchange ex, Auth auth) throws IOException, SQLException { db.update("UPDATE notifications SET is_read = TRUE WHERE user_id = ? OR user_id IS NULL", auth.userId); send(ex, 200, Map.of("success", true)); }
+  protected void clearNotifications(HttpExchange ex, Auth auth) throws IOException, SQLException {
+    int deleted = db.update("DELETE FROM notifications WHERE " + OWN_NOTIFICATION, auth.userId, "admin".equals(auth.role));
+    send(ex, 200, Map.of("success", true, "deleted", deleted));
+  }
+  protected void markNotifications(HttpExchange ex, Auth auth) throws IOException, SQLException { updateNotificationIds(ex, auth, true, "UPDATE notifications SET is_read = TRUE", "updated"); }
+  protected void deleteNotifications(HttpExchange ex, Auth auth) throws IOException, SQLException { updateNotificationIds(ex, auth, "admin".equals(auth.role), "DELETE FROM notifications", "deleted"); }
+
+  private void updateNotificationIds(HttpExchange ex, Auth auth, boolean includeShared, String action, String countKey) throws IOException, SQLException {
     List<Integer> ids = intList(body(ex).get("ids"));
     if (ids.isEmpty()) throw new ApiException(400, "Invalid IDs");
-    db.update(prefix + placeholders(ids.size()) + ")", ids.toArray());
-    send(ex, 200, Map.of("success", true, countKey, ids.size()));
+    var params = prepend(auth.userId, prepend(includeShared, ids));
+    int changed = db.update(action + " WHERE " + OWN_NOTIFICATION + " AND id IN (" + placeholders(ids.size()) + ")", params.toArray());
+    send(ex, 200, Map.of("success", true, countKey, changed));
   }
 
 }

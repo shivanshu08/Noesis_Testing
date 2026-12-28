@@ -150,6 +150,7 @@ export class Runner implements OnInit, OnDestroy {
     { label: 'Weekdays 9 AM', icon: 'pi pi-briefcase', cron: '0 9 * * 1-5', description: 'Monday to Friday at 9:00 AM' },
     { label: 'Monday 9 AM', icon: 'pi pi-calendar', cron: '0 9 * * 1', description: 'Every Monday at 9:00 AM' },
     { label: 'Friday 6 PM', icon: 'pi pi-calendar', cron: '0 18 * * 5', description: 'Every Friday at 6:00 PM' },
+    { label: 'Monthly on the 1st', icon: 'pi pi-calendar', cron: '0 6 1 * *', description: 'Day 1 of every month at 6:00 AM' },
     { label: 'Sunday Midnight', icon: 'pi pi-calendar', cron: '0 0 * * 0', description: 'Every Sunday at midnight' },
   ];
 
@@ -603,14 +604,6 @@ export class Runner implements OnInit, OnDestroy {
     this.artifacts.set([]);
     this.latestRunDetails.set(null);
 
-    this.messageService.add({
-      severity: 'info',
-      summary: 'Execution Started',
-      detail: localPlan.autoIncludedDependencyIds.length > 0
-        ? `Running script(s) including ${localPlan.autoIncludedDependencyIds.length} dependency script(s).`
-        : `Running script(s)...`,
-    });
-
     this.executionService.runScripts(selectedScriptIds, this.runName || undefined, this.executionEnvironment, {
       mode: this.executionMode, headless: this.headless, target: this.target, continueOnFailure: this.continueOnFailure,
       suiteId: this.suiteIdForSelection(selectedScriptIds),
@@ -632,8 +625,18 @@ export class Runner implements OnInit, OnDestroy {
         this.autoIncludedDependencyIds = backendAutoDependencyIds;
 
         this.currentRunId.set(res.runId);
-        this.logs.update(l => [...l, `▶ Execution started (Run #${res.runId})`]);
-        this.logs.update(l => [...l, `  Running ${totalScripts} script(s)...`]);
+        if (res.queuePosition) this.runStatus.set('queued');
+        this.messageService.add({
+          severity: 'info',
+          summary: res.queuePosition ? 'Execution Queued' : 'Execution Started',
+          detail: res.queuePosition
+            ? `Number ${res.queuePosition} in the queue. It starts by itself, so you can leave this page.`
+            : `Running ${totalScripts} script(s).`,
+        });
+        this.logs.update(l => [...l, res.queuePosition
+          ? `▶ Run #${res.runId} is number ${res.queuePosition} in the queue. It starts when the runs ahead of it finish.`
+          : `▶ Execution started (Run #${res.runId})`]);
+        this.logs.update(l => [...l, `  ${totalScripts} script(s) selected.`]);
         if (backendAutoDependencyIds.length > 0) {
           const dependencyNamePreview = backendAutoDependencyIds
             .slice(0, 4)
@@ -911,7 +914,7 @@ export class Runner implements OnInit, OnDestroy {
     this.elapsedSeconds = 0;
     this.stopTimer();
     this.timerInterval = setInterval(() => {
-      this.elapsedSeconds++;
+      if (this.runStatus() !== 'queued') this.elapsedSeconds++;
     }, 1000);
   }
 
@@ -1066,8 +1069,8 @@ export class Runner implements OnInit, OnDestroy {
           detail: `"${schedule.name}" is now ${schedule.isActive ? 'paused' : 'active'}`,
         });
       },
-      error: () => {
-        this.messageService.add({ severity: 'error', summary: 'Error', detail: 'Failed to update schedule' });
+      error: (err) => {
+        this.messageService.add({ severity: 'error', summary: 'Error', detail: err.error?.error || 'Failed to update schedule' });
       },
     });
   }
@@ -1078,8 +1081,8 @@ export class Runner implements OnInit, OnDestroy {
         this.loadSchedules();
         this.messageService.add({ severity: 'info', summary: 'Deleted', detail: `Schedule "${schedule.name}" removed` });
       },
-      error: () => {
-        this.messageService.add({ severity: 'error', summary: 'Error', detail: 'Failed to delete schedule' });
+      error: (err) => {
+        this.messageService.add({ severity: 'error', summary: 'Error', detail: err.error?.error || 'Failed to delete schedule' });
       },
     });
   }

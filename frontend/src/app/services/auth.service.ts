@@ -24,6 +24,10 @@ export class AuthService {
   readonly user = this.currentUser.asReadonly();
   readonly isLoggedIn = computed(() => !!this.currentUser());
   readonly isAdmin = computed(() => this.currentUser()?.role === 'admin');
+  readonly isAccountAdmin = computed(() => {
+    const user = this.currentUser();
+    return (user?.accountRole ?? user?.role) === 'admin';
+  });
   readonly isViewer = computed(() => this.currentUser()?.role === 'viewer');
   readonly isTester = computed(() => this.currentUser()?.role === 'tester');
   readonly canEdit = computed(() => {
@@ -62,8 +66,14 @@ export class AuthService {
     );
   }
 
-  applyContextToken(token: string): void {
+  applyContextToken(token: string, role: string): void {
     localStorage.setItem(this.tokenKey, token);
+    const user = this.currentUser();
+    if (user) {
+      const updated = {...user, role, accountRole: user.accountRole ?? user.role};
+      this.currentUser.set(updated);
+      localStorage.setItem(this.userKey, JSON.stringify(updated));
+    }
     this.scheduleSessionExpiry();
   }
 

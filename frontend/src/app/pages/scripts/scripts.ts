@@ -1035,7 +1035,7 @@ export class Scripts implements OnInit {
       username: user.username || user.email || `user-${user.id}`,
       full_name: fullName,
       fullName,
-      role: String(user.role || '').trim().toLowerCase(),
+      role: String((user.application_roles ?? user.applicationRoles)?.['test-automation'] || user.role || '').trim().toLowerCase(),
       is_active: user.is_active ?? user.isActive ?? true,
       assigned_script_count: Number(user.assigned_script_count ?? user.assignedScriptCount ?? 0),
     };

@@ -19,7 +19,7 @@
       </span>
       <span class="workflow-copy">
         <i class="pi pi-info-circle"></i>
-        Pause waits for the next top-level YAML step. Edit that step and resume to continue in the same Playwright session.
+        Pause waits for the next top-level YAML step. Edit that step and resume to continue in the same Playwright session. Queued runs start by themselves, one at a time.
       </span>
     </div>
   </div>
@@ -52,7 +52,7 @@
               <small>{{ run.totalScripts || 0 }} script{{ (run.totalScripts || 0) === 1 ? '' : 's' }}</small>
             </div>
           </td>
-          <td><p-tag [value]="run.runMetadata?.pauseRequested && run.status === 'running' ? 'Pause requested' : (run.status | titlecase)" [severity]="statusSeverity(run.status)" /></td>
+          <td><p-tag [value]="run.runMetadata?.pauseRequested && run.status === 'running' ? 'Pause requested' : run.queuePosition ? 'Queued #' + run.queuePosition : (run.status | titlecase)" [severity]="statusSeverity(run.status)" /></td>
           <td>
             <div class="progress-cell">
               <p-progressBar [value]="progress(run)" [showValue]="false"></p-progressBar>
@@ -61,7 +61,9 @@
               } @else { <small>{{ progress(run) }}%</small> }
             </div>
           </td>
-          <td>{{ run.startedAt || run.createdAt | date:'short' }}</td>
+          <td>
+            @if (run.startedAt) { {{ run.startedAt | date:'short' }} } @else { Waiting since {{ run.createdAt | date:'shortTime' }} }
+          </td>
           <td>
             <code class="workspace-code">{{ run.runMetadata?.workspacePath || '-' }}</code>
           </td>
@@ -72,7 +74,7 @@
               @if (run.status === 'paused' && run.runMetadata?.activeScriptId) {
                 <a pButton icon="pi pi-file-edit" aria-label="Edit pending YAML" pTooltip="Edit pending YAML" [routerLink]="['/scripts',run.runMetadata.activeScriptId,'configuration']" [queryParams]="{pausedRun:run.id}"></a>
               }
-              <p-button icon="pi pi-stop" [outlined]="true" severity="danger" pTooltip="Stop execution" [disabled]="isBusy(run.id)" [loading]="isBusy(run.id)" styleClass="row-action-btn stop" (onClick)="stop(run)" />
+              <p-button icon="pi pi-stop" [outlined]="true" severity="danger" [pTooltip]="run.status === 'queued' ? 'Remove from queue' : 'Stop execution'" [disabled]="isBusy(run.id)" [loading]="isBusy(run.id)" styleClass="row-action-btn stop" (onClick)="stop(run)" />
               <p-button icon="pi pi-external-link" [outlined]="true" severity="secondary" pTooltip="Open details" styleClass="row-action-btn details" [routerLink]="['/run', run.id]" />
             </div>
           </td>

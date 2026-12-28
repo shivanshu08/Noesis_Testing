@@ -73,6 +73,7 @@ export class ExecutionService {
 
   runScripts(scriptIds: number[], suiteName?: string, environmentName = 'local', options?: { mode: 'preExecution' | 'postExecution'; headless: boolean; target: string; continueOnFailure: boolean; suiteId?: number }): Observable<{
     runId: number;
+    queuePosition?: number;
     message: string;
     totalScripts: number;
     resolvedScriptIds?: number[];
@@ -83,6 +84,7 @@ export class ExecutionService {
 
     return this.http.post<{
       runId: number;
+      queuePosition?: number;
       message: string;
       totalScripts: number;
       resolvedScriptIds?: number[];

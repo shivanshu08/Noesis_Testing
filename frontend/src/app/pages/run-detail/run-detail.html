@@ -29,7 +29,7 @@
           <p-button label="Retry Failed" icon="pi pi-replay" severity="danger" size="small" styleClass="retry-failed-btn" [loading]="retryLoading()" (onClick)="retryFailedScripts()" />
         }
 
-        @if (r.status === 'running' || r.status === 'paused') {
+        @if (r.status === 'running' || r.status === 'paused' || r.status === 'queued') {
           @if (auth.canEdit()) { <a pButton label="Execution controls" icon="pi pi-sliders-h" routerLink="/running-now"></a> }
           <p-button
             [label]="autoRefreshEnabled ? 'Auto-refresh On' : 'Auto-refresh Off'"
@@ -39,7 +39,7 @@
             (onClick)="toggleAutoRefresh()"
           />
 
-          <p-button label="Abort Execution" icon="pi pi-stop" severity="danger" (onClick)="stopRun()" [disabled]="!auth.canEdit()" />
+          <p-button [label]="r.status === 'queued' ? 'Remove from Queue' : 'Abort Execution'" icon="pi pi-stop" severity="danger" (onClick)="stopRun()" [disabled]="!auth.canEdit()" />
         }
       }
     </div>
@@ -56,7 +56,7 @@
       <div class="overview-main">
         <div class="overview-top">
           <span class="run-id">Run #{{ r.id }}</span>
-          <p-tag [value]="r.status | titlecase" [severity]="getStatusSeverity(r.status)" />
+          <p-tag [value]="r.queuePosition ? 'Queued #' + r.queuePosition : (r.status | titlecase)" [severity]="getStatusSeverity(r.status)" />
           <span class="meta-pill"><i class="pi pi-cloud"></i>{{ executionEnvironmentLabel }}</span>
           <span class="meta-pill"><i class="pi pi-sitemap"></i>{{ (r.runType || 'manual') | titlecase }}</span>
           @if (r.runMetadata?.executionSource) {
@@ -494,16 +494,18 @@
               <p>Collected files and ready-to-download reports</p>
             </div>
             <div class="card-actions">
-              <p-button
-                label="Mail"
-                icon="pi pi-send"
-                severity="secondary"
-                [outlined]="true"
-                size="small"
-                [disabled]="artifacts().length === 0"
-                (onClick)="openMailArtifactsDialog()"
-                id="btn-mail-artifacts-detail"
-              />
+              @if (auth.canEdit()) {
+                <p-button
+                  label="Mail"
+                  icon="pi pi-send"
+                  severity="secondary"
+                  [outlined]="true"
+                  size="small"
+                  [disabled]="artifacts().length === 0"
+                  (onClick)="openMailArtifactsDialog()"
+                  id="btn-mail-artifacts-detail"
+                />
+              }
               <span class="count-pill">{{ artifacts().length }}</span>
             </div>
           </div>

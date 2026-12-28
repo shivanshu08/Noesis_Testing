@@ -16,6 +16,9 @@
           <i [class]="item.icon"></i>
           @if (!sidebarCollapsed()) {
             <span>{{ item.label }}</span>
+            @if (item.route === '/notifications' && notificationService.unreadCount() > 0) {
+              <span class="nav-count" [attr.aria-label]="notificationService.unreadCount() + ' unread'">{{ notificationService.unreadCount() }}</span>
+            }
           }
         </a>
       }

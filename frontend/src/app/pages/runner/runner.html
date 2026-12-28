@@ -55,7 +55,7 @@
           <div class="execution-toolbar" [class.paused]="runStatus() === 'paused'">
             <div class="execution-state">
               <span class="state-dot"></span>
-              <span class="state-label">{{ runStatus() === 'paused' ? 'Paused' : latestRunDetails()?.runMetadata?.pauseRequested ? 'Pause requested' : 'Running' }}</span>
+              <span class="state-label">{{ runStatus() === 'paused' ? 'Paused' : runStatus() === 'queued' ? 'Queued #' + (latestRunDetails()?.queuePosition ?? '') : latestRunDetails()?.runMetadata?.pauseRequested ? 'Pause requested' : 'Running' }}</span>
               <span class="state-divider"></span>
               <span class="elapsed-badge">
                 <i class="pi pi-stopwatch"></i>
@@ -89,7 +89,7 @@
                 <p-button label="Edit pending YAML" icon="pi pi-file-edit" severity="info" [outlined]="true" (onClick)="editPausedScenario()" />
               }
               <p-button
-                label="Stop"
+                [label]="runStatus() === 'queued' ? 'Remove from queue' : 'Stop'"
                 icon="pi pi-stop"
                 severity="danger"
                 [outlined]="true"
@@ -269,7 +269,7 @@
             <div class="log-title">
               <h3>Execution Output</h3>
               @if (running()) {
-                <p-tag value="RUNNING" severity="warn" />
+                <p-tag [value]="runStatus() === 'queued' ? 'QUEUED' : 'RUNNING'" [severity]="runStatus() === 'queued' ? 'secondary' : 'warn'" />
                 <span class="elapsed-timer">
                   <i class="pi pi-stopwatch"></i>
                   {{ formatElapsed(elapsedSeconds) }}
@@ -784,6 +784,7 @@
                   }
                 </div>
               </div>
+              @if (schedule.canManage) {
               <div class="schedule-actions">
                 <p-button
                   [icon]="schedule.isActive ? 'pi pi-pause' : 'pi pi-bolt'"
@@ -795,6 +796,7 @@
                 />
                 <p-button icon="pi pi-trash" [text]="true" size="small" severity="danger" pTooltip="Delete" (onClick)="deleteSchedule(schedule)" />
               </div>
+              }
             </div>
             <div class="schedule-meta">
               @if (schedule.nextRunAt) {
@@ -808,7 +810,7 @@
                 </span>
               }
               <span class="meta-item">
-                <i class="pi pi-user"></i> {{ schedule.createdBy || 'System' }}
+                <i class="pi pi-user"></i> {{ schedule.createdByName || 'System' }}
               </span>
               <p-tag [value]="schedule.isActive ? 'Active' : 'Paused'" [severity]="schedule.isActive ? 'success' : 'secondary'" size="small" />
             </div>

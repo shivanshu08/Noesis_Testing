@@ -48,6 +48,11 @@ class ExecutionSupportFeature extends UserManagementFeature {
   private static final Object AUTOMATION_WORKSPACE_LOCK = new Object();
 
   protected final Map<Integer,PlaywrightRun> playwrightControls = new java.util.HashMap<>();
+  /** Runs waiting for the active one, oldest first. Guarded by playwrightControls. */
+  protected final Map<Integer,PlaywrightRun> playwrightQueue = new LinkedHashMap<>();
+  /** Copy of the waiting order, so that lists can show positions without waiting for the run lock. */
+  protected volatile List<Integer> queuedRunIds = List.of();
+  protected volatile boolean shuttingDown;
 
   protected Path playwrightReports(int id) {
     return Path.of(env.value("PLAYWRIGHT_REPORTS_PATH",".noesis-playwright-reports")).toAbsolutePath().normalize().resolve("run-"+id);
@@ -133,7 +138,8 @@ class ExecutionSupportFeature extends UserManagementFeature {
   protected int startPlaywrightRun(String name, List<Map<String,Object>> scripts, Map<String,Object> request, int userId,
       ScriptExecutionPlan plan, String planProfile, Integer sourceRunId) throws IOException,SQLException {
     synchronized(playwrightControls) {
-      if(!playwrightControls.isEmpty()) throw new ApiException(409,"Another Playwright execution is active.");
+      if(runQueueFull())
+        throw new ApiException(409,"The run queue is full. Wait for a run to finish, then try again.");
       Path root=automationWorkspace().toRealPath();
       if(!Files.isRegularFile(root.resolve("dist/src/runtime/yaml-test-runner.js")))
         throw new ApiException(409,"Build the Playwright automation checkout with npm run build first.");
@@ -195,11 +201,13 @@ class ExecutionSupportFeature extends UserManagementFeature {
       metadata.putAll(gitProvenance(root));
       metadata.put("environmentCheck",environmentCheck);
       if (sourceRunId != null) metadata.put("sourceRunId", sourceRunId);
+      int scheduleId = intValue(request.get("scheduleId"), 0);
+      if (scheduleId > 0) metadata.put("scheduleId", scheduleId);
       int suiteId = intValue(request.get("suiteId"), 0);
       int id;
       try(var c=db.connection()) {
         c.setAutoCommit(false);
-        try(var insert=c.prepareStatement("INSERT INTO execution_runs(run_name,run_type,status,total_scripts,environment,run_metadata,triggered_by,suite_id,started_at) VALUES(?,?::run_type,'running',?,?,?::jsonb,?,?,NOW()) RETURNING id");
+        try(var insert=c.prepareStatement("INSERT INTO execution_runs(run_name,run_type,status,total_scripts,environment,run_metadata,triggered_by,suite_id) VALUES(?,?::run_type,'queued',?,?,?::jsonb,?,?) RETURNING id");
             var result=c.prepareStatement("INSERT INTO execution_results(run_id,script_id,status) VALUES(?,?,'queued')");
             var count=c.prepareStatement("UPDATE users SET run_count=COALESCE(run_count,0)+1 WHERE id=?")) {
           insert.setString(1,name); insert.setString(2,suiteId>0?"suite":scripts.size()==1?"single":"custom"); insert.setInt(3,scripts.size());
@@ -214,9 +222,37 @@ class ExecutionSupportFeature extends UserManagementFeature {
           result.executeBatch(); count.setInt(1,userId); count.executeUpdate(); c.commit();
         } catch(Exception e){c.rollback(); throw e;}
       }
-      PlaywrightRun run=new PlaywrightRun(this,id,name,root,options,scripts,plan.dependencies);
-      playwrightControls.put(id,run); executionExecutor.execute(run::execute);
+      playwrightQueue.put(id,new PlaywrightRun(this,id,name,userId,root,options,scripts,plan.dependencies));
+      startNextQueuedRun();
+      if(playwrightQueue.containsKey(id)) logExecution(id,"INFO","Waiting in the run queue at position "+playwrightQueue.size()+".");
       return id;
+    }
+  }
+
+  protected boolean runQueueFull() {
+    synchronized(playwrightControls) {
+      return !playwrightControls.isEmpty() && playwrightQueue.size()>=Math.max(0,env.intValue("EXECUTION_QUEUE_LIMIT",20));
+    }
+  }
+
+  /** One browser run is active at a time. Called when a run is added, when one ends, and by the scheduler. */
+  protected void startNextQueuedRun() {
+    synchronized(playwrightControls) {
+      while(!shuttingDown && playwrightControls.isEmpty() && !playwrightQueue.isEmpty()) {
+        PlaywrightRun next=playwrightQueue.values().iterator().next();
+        try {
+          int started=db.update("UPDATE execution_runs SET status='running',started_at=NOW() WHERE id=? AND status='queued'",next.id);
+          playwrightQueue.remove(next.id);
+          if(started==0) continue;
+          playwrightControls.put(next.id,next);
+          executionExecutor.execute(next::execute);
+        } catch(SQLException e) {
+          // Keep its place. The scheduler tries again within a minute.
+          System.err.println("Could not start queued run "+next.id+": "+e.getMessage());
+          break;
+        }
+      }
+      queuedRunIds=List.copyOf(playwrightQueue.keySet());
     }
   }
 
@@ -229,12 +265,14 @@ class ExecutionSupportFeature extends UserManagementFeature {
   }
 
   protected void recoverInterruptedPlaywrightRuns() throws SQLException {
+    var interrupted = db.rows("SELECT id,run_name,triggered_by FROM execution_runs WHERE run_metadata->>'engine'='playwright' AND status IN ('running','paused','queued')");
     try (var c=db.connection();var s=c.createStatement()) {
       c.setAutoCommit(false);
       try {
         s.executeUpdate("""
             update execution_results set status=case when status='queued' then 'skipped'::result_status else 'error'::result_status end,
-            completed_at=now(), error_message='Manager restarted during execution'
+            completed_at=now(), error_message=case when status='queued' then 'Manager restarted before this scenario ran'
+              else 'Manager restarted during execution' end
             where status in ('queued','running','paused') and run_id in
             (select id from execution_runs where run_metadata->>'engine'='playwright' and status in ('running','paused','queued'))
             """);
@@ -251,6 +289,9 @@ class ExecutionSupportFeature extends UserManagementFeature {
         c.commit();
       } catch(SQLException e){c.rollback();throw e;}
     }
+    for (var run : interrupted)
+      notifyUser(intValue(run.get("triggeredBy"),0),"error","Execution interrupted",str(run.get("runName"))+" ended because Manager restarted. Start it again from its details.",
+          "pi pi-refresh","Test Run","/run/"+run.get("id"));
   }
 
   protected void terminateProcessTree(Process process, long gracefulMillis) {
@@ -959,13 +1000,13 @@ class ExecutionSupportFeature extends UserManagementFeature {
       if (run == null) return;
       int triggeredBy = intValue(run.get("triggeredBy"), 0);
       List<String> recipients = db.rows("""
-          SELECT DISTINCT email
-          FROM users
-          WHERE is_active = TRUE
-            AND email IS NOT NULL
-            AND email <> ''
-            AND (role IN ('admin', 'tester') OR id = ?)
-          """, triggeredBy).stream()
+          SELECT DISTINCT u.email
+          FROM users u
+          WHERE u.is_active = TRUE
+            AND u.email IS NOT NULL
+            AND u.email <> ''
+            AND (u.id = ? OR %s IN ('admin', 'tester'))
+          """.formatted(TEST_AUTOMATION_ROLE), triggeredBy).stream()
           .map(row -> normalizeEmail(str(row.get("email"))))
           .filter(this::validEmail)
           .distinct()
@@ -1162,6 +1203,26 @@ class ExecutionSupportFeature extends UserManagementFeature {
     return "";
   }
 
+  /** Walks calendar days first, so monthly and yearly schedules resolve. Leap days can be up to eight years apart. */
+  static java.time.LocalDateTime nextCronTime(String[] parts, java.time.LocalDateTime now) {
+    java.time.LocalDateTime earliest = now.withSecond(0).withNano(0).plusMinutes(1);
+    for (int day = 0; day <= 366 * 8; day++) {
+      java.time.LocalDate date = earliest.toLocalDate().plusDays(day);
+      int weekday = date.getDayOfWeek().getValue();
+      boolean matches = cronField(date.getDayOfMonth(), parts[2]) && cronField(date.getMonthValue(), parts[3])
+          && (cronField(weekday % 7, parts[4]) || weekday == 7 && cronField(7, parts[4]));
+      if (!matches) continue;
+      for (int hour = 0; hour < 24; hour++) {
+        if (!cronField(hour, parts[1])) continue;
+        for (int minute = 0; minute < 60; minute++) {
+          java.time.LocalDateTime candidate = date.atTime(hour, minute);
+          if (!candidate.isBefore(earliest) && cronField(minute, parts[0])) return candidate;
+        }
+      }
+    }
+    return null;
+  }
+
   protected Object nextRunAt(String cron, boolean oneTime) {
     try {
       String[] parts = cron == null ? new String[0] : cron.trim().split("\\s+");
@@ -1176,20 +1237,8 @@ class ExecutionSupportFeature extends UserManagementFeature {
         if (dt.isBefore(java.time.LocalDateTime.now())) dt = dt.plusYears(1);
         return Timestamp.valueOf(dt);
       }
-      java.time.LocalDateTime now = java.time.LocalDateTime.now();
-      java.time.LocalDateTime candidate = now.withSecond(0).withNano(0).plusMinutes(1);
-      for (int i = 0; i < 10080; i++) {
-        int cronDow = candidate.getDayOfWeek().getValue() == 7 ? 0 : candidate.getDayOfWeek().getValue();
-        if (cronField(candidate.getMinute(), parts[0])
-            && cronField(candidate.getHour(), parts[1])
-            && cronField(candidate.getDayOfMonth(), parts[2])
-            && cronField(candidate.getMonthValue(), parts[3])
-            && cronField(cronDow, parts[4])) {
-          return Timestamp.valueOf(candidate);
-        }
-        candidate = candidate.plusMinutes(1);
-      }
-      return null;
+      java.time.LocalDateTime next = nextCronTime(parts, java.time.LocalDateTime.now());
+      return next == null ? null : Timestamp.valueOf(next);
     } catch (Exception ignored) {
       return null;
     }
@@ -1353,7 +1402,7 @@ class ExecutionSupportFeature extends UserManagementFeature {
         summary.skipped, errorPanel, link);
   }
 
-  protected boolean cronField(int value, String field) {
+  static boolean cronField(int value, String field) {
     if (field == null || field.isBlank()) return false;
     for (String part : field.split(",")) {
       String p = part.trim();
