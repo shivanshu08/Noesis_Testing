@@ -910,7 +910,6 @@
   }
 }
 
-.confirm-body,
 .schedule-body,
 .dependency-dialog-body {
   display: flex;
@@ -918,81 +917,12 @@
   gap: 14px;
 }
 
-.confirm-hero,
-.confirm-details,
-.confirm-script-item,
 .confirm-cycle-warning,
 .schedule-summary,
 .dependency-candidate-row {
   border: 1px solid var(--noesis-border);
   border-radius: 8px;
   background: color-mix(in srgb, var(--noesis-bg) 62%, var(--noesis-surface));
-}
-
-.confirm-hero {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px;
-}
-
-.confirm-icon-wrap {
-  width: 36px;
-  height: 36px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 8px;
-  color: var(--noesis-primary);
-  background: color-mix(in srgb, var(--noesis-primary) 10%, var(--surface-card));
-  flex: 0 0 auto;
-}
-
-.confirm-kicker {
-  margin: 0 0 3px;
-  color: var(--noesis-text-secondary);
-  font-size: 0.68rem;
-  font-weight: 800;
-  text-transform: uppercase;
-}
-
-.confirm-title {
-  margin: 0;
-  color: var(--noesis-text);
-  font-size: 0.96rem;
-  font-weight: 800;
-}
-
-.confirm-details {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  overflow: hidden;
-}
-
-.confirm-stat {
-  padding: 11px 12px;
-
-  + .confirm-stat {
-    border-left: 1px solid var(--noesis-border);
-  }
-
-  span {
-    display: block;
-  }
-}
-
-.stat-label {
-  color: var(--noesis-text-secondary);
-  font-size: 0.66rem;
-  font-weight: 800;
-  text-transform: uppercase;
-}
-
-.stat-value {
-  margin-top: 4px;
-  color: var(--noesis-primary);
-  font-size: 1.25rem;
-  font-weight: 800;
 }
 
 .confirm-cycle-warning {
@@ -1005,45 +935,6 @@
   border-color: color-mix(in srgb, var(--noesis-danger) 28%, var(--surface-border));
 }
 
-.confirm-scripts-list {
-  max-height: 142px;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px;
-  border: 1px solid var(--noesis-border);
-  border-radius: 8px;
-  background: var(--surface-ground);
-}
-
-.confirm-script-item {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 8px 10px;
-  color: var(--noesis-text);
-  font-size: 0.84rem;
-
-  small {
-    margin-left: auto;
-    padding: 2px 7px;
-    border-radius: 999px;
-    color: var(--noesis-primary);
-    background: color-mix(in srgb, var(--noesis-primary) 10%, transparent);
-    font-size: 0.64rem;
-    font-weight: 800;
-    text-transform: uppercase;
-  }
-}
-
-.confirm-more {
-  padding: 4px 8px;
-  color: var(--noesis-text-secondary);
-  font-size: 0.78rem;
-}
-
-.confirm-name-input,
 .schedule-field {
   label {
     display: flex;
@@ -1061,7 +952,6 @@
   }
 }
 
-.confirm-footer,
 .dependency-dialog-footer,
 .schedule-footer {
   display: flex;
@@ -1069,8 +959,153 @@
   gap: 8px;
 }
 
-.confirm-footer {
+.run-form,
+.run-column {
+  display: grid;
+  align-content: start;
+  gap: 14px;
+  min-width: 0;
+}
+
+.run-scripts {
+  display: flex;
   flex-wrap: wrap;
+  gap: 6px;
+  max-height: 66px;
+  overflow-y: auto;
+  list-style: none;
+
+  li {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    max-width: 100%;
+    padding: 5px 10px;
+    border: 1px solid var(--noesis-border);
+    border-radius: 6px;
+    background: var(--noesis-bg);
+    color: var(--noesis-text);
+    font-size: 0.82rem;
+    font-weight: 600;
+  }
+
+  i {
+    color: var(--noesis-primary);
+    font-size: 0.8rem;
+  }
+
+  span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  small {
+    color: var(--noesis-text-secondary);
+    font-size: 0.7rem;
+  }
+}
+
+.run-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 24px;
+}
+
+.run-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.run-field {
+  min-width: 0;
+
+  > label {
+    display: block;
+    margin-bottom: 6px;
+    color: var(--noesis-text);
+    font-size: 0.78rem;
+    font-weight: 700;
+  }
+}
+
+.run-target-status {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  min-height: 34px;
+  margin-top: 6px;
+  color: var(--noesis-text-secondary);
+  font-size: 0.76rem;
+  line-height: 1.4;
+
+  i {
+    margin-top: 2px;
+    font-size: 0.8rem;
+  }
+
+  span {
+    flex: 1;
+    min-width: 0;
+  }
+
+  small {
+    display: block;
+    overflow-wrap: anywhere;
+    font-size: 0.72rem;
+  }
+
+  button {
+    flex-shrink: 0;
+    border: 0;
+    background: transparent;
+    color: var(--noesis-primary);
+    font-size: 0.76rem;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  &.ok i {
+    color: var(--noesis-success, #16a34a);
+  }
+
+  &.bad {
+    color: var(--noesis-danger);
+  }
+}
+
+.run-checks {
+  display: grid;
+  gap: 8px;
+}
+
+.run-checks label,
+.run-footer label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--noesis-text);
+  font-size: 0.82rem;
+}
+
+.run-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  width: 100%;
+
+  label {
+    font-weight: 700;
+  }
+
+  > div {
+    display: flex;
+    gap: 8px;
+    margin-left: auto;
+  }
 }
 
 :host ::ng-deep {
@@ -1499,7 +1534,6 @@
   }
 
   .runner-status-strip,
-  .confirm-details,
   .schedule-type-toggle {
     grid-template-columns: 1fr !important;
   }
@@ -1547,9 +1581,8 @@
     margin-left: 0;
   }
 
-  .confirm-stat + .confirm-stat {
-    border-left: 0;
-    border-top: 1px solid var(--noesis-border);
+  .run-columns {
+    grid-template-columns: 1fr;
   }
 
   .dependency-map-grid {

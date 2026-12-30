@@ -525,6 +525,11 @@ export class Runner implements OnInit, OnDestroy {
     this.checkEnvironment();
   }
 
+  /** The chosen target answered, or the runner's own default is used. */
+  get runTargetReady(): boolean {
+    return !this.checkingEnvironment() && ['reachable', 'not-selected'].includes(this.environmentCheck()?.status || '');
+  }
+
   confirmAndRun() {
     const status = this.environmentCheck()?.status;
     if (!this.targetAcknowledged || this.checkingEnvironment() || !status || !['reachable','not-selected'].includes(status)) return;

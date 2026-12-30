@@ -357,12 +357,11 @@
 
 <!-- Run Confirmation Dialog -->
 <p-dialog
-  header="Confirm Execution"
+  [header]="plannedScriptTotalCount === 1 ? 'Run script' : 'Run ' + plannedScriptTotalCount + ' scripts'"
   [(visible)]="showRunConfirm"
   [modal]="true"
   [closable]="true"
-  [style]="{ width: '560px', maxWidth: 'calc(100vw - 32px)' }"
-  [contentStyle]="{ overflow: 'visible' }"
+  [style]="{ width: '760px', maxWidth: 'calc(100vw - 24px)', maxHeight: 'calc(100dvh - 24px)' }"
   [dismissableMask]="true"
   [draggable]="false"
   [resizable]="false"
@@ -371,32 +370,7 @@
   styleClass="run-confirm-dialog"
   id="dialog-run-confirm"
 >
-  <div class="confirm-body">
-    <div class="confirm-hero">
-      <div class="confirm-icon-wrap">
-        <i class="pi pi-bolt"></i>
-      </div>
-      <div>
-        <p class="confirm-kicker">Execution Preview</p>
-        <p class="confirm-title">Ready to run this selection?</p>
-      </div>
-    </div>
-
-    <div class="confirm-details">
-      <div class="confirm-stat">
-        <span class="stat-label">Selected</span>
-        <span class="stat-value">{{ selectedCount }}</span>
-      </div>
-      <div class="confirm-stat">
-        <span class="stat-label">Dependencies</span>
-        <span class="stat-value">{{ autoIncludedDependencyCount }}</span>
-      </div>
-      <div class="confirm-stat">
-        <span class="stat-label">Total Run</span>
-        <span class="stat-value">{{ plannedScriptTotalCount }}</span>
-      </div>
-    </div>
-
+  <div class="run-form">
     @if (hasDependencyCycleInSelection) {
       <div class="confirm-cycle-warning">
         <i class="pi pi-exclamation-triangle"></i>
@@ -404,84 +378,72 @@
       </div>
     }
 
-    <app-validation-issues [issues]="runValidationIssues()" />
+    @if (runValidationIssues().length) { <app-validation-issues [issues]="runValidationIssues()" /> }
 
-    <div class="confirm-scripts-list">
-      @for (preview of confirmPreviewRows | slice:0:7; track preview.scriptId) {
-        <div class="confirm-script-item" [class.dependency-auto]="preview.isAutoDependency">
+    <ul class="run-scripts" aria-label="Scripts in this run">
+      @for (preview of confirmPreviewRows; track preview.scriptId) {
+        <li [title]="preview.scriptName">
           <i class="pi pi-file"></i>
           <span>{{ preview.scriptName }}</span>
-          @if (preview.isAutoDependency) {
-            <small>dependency</small>
-          }
+          @if (preview.isAutoDependency) { <small>dependency</small> }
+        </li>
+      }
+    </ul>
+
+    <div class="run-columns">
+      <div class="run-column">
+        <div class="run-field">
+          <label for="run-name-input">Run name (optional)</label>
+          <input type="text" pInputText [(ngModel)]="runName" id="run-name-input" placeholder="Auto-generated if blank" class="w-full" />
         </div>
-      }
-      @if (confirmPreviewRows.length > 7) {
-        <div class="confirm-more">+ {{ confirmPreviewRows.length - 7 }} more...</div>
-      }
-    </div>
 
-    <div class="confirm-name-input">
-      <label for="run-name-input">Run Name (optional)</label>
-      <input type="text" pInputText [(ngModel)]="runName" id="run-name-input" placeholder="Auto-generated if blank" class="w-full" />
-    </div>
+        <div class="run-pair">
+          <div class="run-field">
+            <label for="run-env-select">Run label</label>
+            <p-select inputId="run-env-select" [options]="environments" [(ngModel)]="executionEnvironment" optionLabel="label" optionValue="value" appendTo="body" [style]="{ width: '100%' }" />
+          </div>
+          <div class="run-field">
+            <label for="run-mode">Execution mode</label>
+            <p-select inputId="run-mode" [options]="modeOptions" [(ngModel)]="executionMode" optionLabel="label" optionValue="value" appendTo="body" [style]="{ width: '100%' }" />
+          </div>
+        </div>
 
-    @if (showRunConfirm) { <app-run-options [(value)]="runOptions" [scriptCount]="plannedScriptTotalCount" /> }
+        <div class="run-field">
+          <label for="run-target">Playwright target</label>
+          <p-select inputId="run-target" [options]="targetOptions()" [ngModel]="target" (ngModelChange)="targetChanged($event)" optionLabel="label" optionValue="value" appendTo="body" [style]="{ width: '100%' }" />
+          <div class="run-target-status" role="status" [class.ok]="!checkingEnvironment() && runTargetReady" [class.bad]="!checkingEnvironment() && !!environmentCheck() && !runTargetReady">
+            @if (checkingEnvironment()) {
+              <i class="pi pi-spin pi-spinner"></i><span>Checking target…</span>
+            } @else if (environmentCheck(); as check) {
+              <i class="pi" [class.pi-check-circle]="runTargetReady" [class.pi-exclamation-triangle]="!runTargetReady"></i>
+              <span>
+                {{ target ? check.message : "The runner's own target is used." }} @if (check.httpStatus) { (HTTP {{ check.httpStatus }}) }
+                @if (check.url) { <small>{{ check.url }}</small> }
+              </span>
+            }
+            <button type="button" (click)="checkEnvironment()" [disabled]="checkingEnvironment()">Check again</button>
+          </div>
+        </div>
 
-    <div class="confirm-name-input">
-      <label for="run-env-select">Run label</label>
-      <p-select
-        [options]="environments"
-        [(ngModel)]="executionEnvironment"
-        optionLabel="label"
-        optionValue="value"
-        appendTo="body"
-        styleClass="centered-env-select"
-        panelStyleClass="centered-env-select-panel"
-        [style]="{ width: '100%' }"
-        id="run-env-select"
-      />
-    </div>
-    <div class="confirm-name-input">
-      <label for="run-target">Playwright target</label>
-      <p-select inputId="run-target" [options]="targetOptions()" [ngModel]="target" (ngModelChange)="targetChanged($event)" optionLabel="label" optionValue="value" appendTo="body" [style]="{width:'100%'}"/>
-    </div>
-    <div class="confirm-name-input">
-      <label>Tenant availability</label>
-      @if (checkingEnvironment()) {
-        <span><i class="pi pi-spin pi-spinner"></i> Checking target…</span>
-      } @else if (environmentCheck(); as check) {
-        <span>{{ check.message }} @if (check.httpStatus) { (HTTP {{ check.httpStatus }}) } @if (check.latencyMs) { · {{ check.latencyMs }} ms }</span>
-        @if (check.url) { <small>{{ check.url }}</small> }
-      }
-      <p-button label="Check again" icon="pi pi-refresh" severity="secondary" [text]="true" size="small" [loading]="checkingEnvironment()" (onClick)="checkEnvironment()" />
-    </div>
-    <div class="confirm-name-input">
-      <p-checkbox inputId="confirm-tenant-safe" [(ngModel)]="targetAcknowledged" [binary]="true" />
-      <label for="confirm-tenant-safe">I verified this target is safe for the selected scripts.</label>
-    </div>
-    <div class="confirm-name-input">
-      <label for="run-mode">Execution mode</label>
-      <p-select inputId="run-mode" [options]="modeOptions" [(ngModel)]="executionMode" optionLabel="label" optionValue="value" appendTo="body" [style]="{width:'100%'}"/>
-    </div>
-    <div class="confirm-name-input">
-      <label><input type="checkbox" [(ngModel)]="continueOnFailure"> Continue after step failures</label>
+        <div class="run-checks">
+          <label><input type="checkbox" id="confirm-headless" [(ngModel)]="headless"> Hide the browser while it runs (headless)</label>
+          <label><input type="checkbox" [(ngModel)]="continueOnFailure"> Continue after step failures</label>
+        </div>
+      </div>
+
+      <div class="run-column">
+        @if (showRunConfirm) { <app-run-options [(value)]="runOptions" [scriptCount]="plannedScriptTotalCount" /> }
+      </div>
     </div>
   </div>
 
   <ng-template #footer>
-    <div class="confirm-footer">
-      <p-button label="Cancel" [text]="true" severity="secondary" (onClick)="cancelRunConfirm()" />
-      <p-togglebutton
-        id="confirm-headless"
-        [(ngModel)]="headless"
-        onLabel="Headless: on"
-        offLabel="Headless: off"
-        onIcon="pi pi-eye-slash"
-        offIcon="pi pi-desktop"
-        ariaLabel="Headless execution"
-      />
-      <p-button [label]="headless ? 'Run Headless' : 'Run Now'" icon="pi pi-bolt" (onClick)="confirmAndRun()" [disabled]="hasDependencyCycleInSelection || !targetAcknowledged || checkingEnvironment() || !environmentCheck() || !['reachable','not-selected'].includes(environmentCheck()?.status || '')" id="btn-confirm-run" />
+    <div class="run-footer">
+      <label><input type="checkbox" id="confirm-tenant-safe" [(ngModel)]="targetAcknowledged" [disabled]="!runTargetReady"> I verified this target is safe for the selected scripts.</label>
+      <div>
+        <p-button label="Cancel" [text]="true" severity="secondary" (onClick)="cancelRunConfirm()" />
+        <p-button label="Run" icon="pi pi-bolt" (onClick)="confirmAndRun()" [disabled]="hasDependencyCycleInSelection || !targetAcknowledged || !runTargetReady" id="btn-confirm-run" />
+      </div>
     </div>
   </ng-template>
 </p-dialog>
@@ -623,7 +585,6 @@
   [modal]="true"
   [closable]="true"
   [style]="{ width: '500px', maxWidth: 'calc(100vw - 32px)' }"
-  [contentStyle]="{ overflow: 'visible' }"
   [dismissableMask]="true"
   [draggable]="false"
   [resizable]="false"
