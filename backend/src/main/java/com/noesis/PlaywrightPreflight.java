@@ -1,7 +1,6 @@
 package com.noesis;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -15,15 +14,15 @@ final class PlaywrightPreflight {
     if (!Files.isRegularFile(root.resolve("dist/src/runtime/data-loader.js"))) {
       throw new BackendSupport.ApiException(409, "Build the Playwright automation checkout before validating scenarios.");
     }
-    String module;
+    // Node reads the program from a file. As an argument, Windows would remove its quotation marks.
+    Path program = Files.createTempFile("noesis-preflight-", ".mjs");
+    Path output = null;
+    Process process = null;
     try (var source = PlaywrightPreflight.class.getResourceAsStream("/playwright/preflight.mjs")) {
       if (source == null) throw new IOException("Playwright validation resource is missing.");
-      module = new String(source.readAllBytes(), StandardCharsets.UTF_8);
-    }
-    Path output = Files.createTempFile("noesis-preflight-", ".json");
-    Process process = null;
-    try {
-      var command = new ProcessBuilder("node", "--input-type=module", "--eval", module)
+      Files.write(program, source.readAllBytes());
+      output = Files.createTempFile("noesis-preflight-", ".json");
+      var command = new ProcessBuilder("node", program.toString())
           .directory(root.toFile()).redirectOutput(output.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD);
       sanitize(command);
       process = command.start();
@@ -44,7 +43,8 @@ final class PlaywrightPreflight {
       throw new IOException("Playwright validation interrupted.", e);
     } finally {
       if (process != null && process.isAlive()) process.destroyForcibly();
-      Files.deleteIfExists(output);
+      if (output != null) Files.deleteIfExists(output);
+      Files.deleteIfExists(program);
     }
   }
 

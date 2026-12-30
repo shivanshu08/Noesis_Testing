@@ -358,9 +358,15 @@ final class PlaywrightRun {
     private void archiveEvidence(String relative) throws Exception {
       Path dir=evidenceDirectory(relative);
       if(dir==null) return;
-      for(String file:List.of("report.pdf","report.html","test-cases.json","technical-log.txt")) {
-        Path source=dir.resolve(file);
-        if(!Files.isRegularFile(source,LinkOption.NOFOLLOW_LINKS)) continue;
+      log("INFO","Report folder: "+dir);
+      // The runner chooses the report name, for example "System Test Script.pdf".
+      List<Path> reports;
+      try(var files=Files.list(dir)) {
+        reports=files.filter(file->Files.isRegularFile(file,LinkOption.NOFOLLOW_LINKS))
+            .filter(file->file.getFileName().toString().matches("(?i).+\\.(pdf|html)|test-cases\\.json|technical-log\\.txt")).sorted().toList();
+      }
+      for(Path source:reports) {
+        String file=source.getFileName().toString();
         archiveFile(source,file,file.endsWith(".json")?"json":api.artifactType(source),api.mimeType(source));
       }
     }
