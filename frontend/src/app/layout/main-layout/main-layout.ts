@@ -58,7 +58,6 @@ export class MainLayout implements OnInit, OnDestroy {
       { label: 'Notifications', icon: 'pi pi-bell', route: '/notifications' },
       ...(this.auth.isAccountAdmin() ? [
         { label: 'User Management', icon: 'pi pi-users', route: '/users' },
-        { label: 'Platform Administration', icon: 'pi pi-shield', route: '/gateway-admin' },
       ] : []),
     ];
     if (product) {

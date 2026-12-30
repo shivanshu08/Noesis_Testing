@@ -37,7 +37,7 @@ export class NotificationService {
           id: n.id.toString(),
           severity: n.severity || 'info',
           summary: n.summary,
-          detail: n.detail,
+          detail: n.detail || '',
           time: new Date(n.created_at || n.createdAt),
           icon: n.icon,
           read: n.is_read ?? n.isRead,
@@ -190,7 +190,7 @@ export class NotificationService {
   }
 
   exportToCSV(notifications: AppNotification[]): void {
-    const headers = ['ID', 'Type', 'Summary', 'Detail', 'Severity', 'Source', 'Category', 'Date', 'Status'];
+    const headers = ['ID', 'Summary', 'Detail', 'Type', 'Source', 'Category', 'Date', 'Status'];
     const rows = notifications.map(n => [
       n.id,
       n.summary,
@@ -204,7 +204,7 @@ export class NotificationService {
 
     const csv = [
       headers.join(','),
-      ...rows.map(row => row.map(cell => `"${cell}"`).join(','))
+      ...rows.map(row => row.map(cell => `"${String(cell).replaceAll('"', '""')}"`).join(','))
     ].join('\n');
 
     const blob = new Blob([csv], { type: 'text/csv' });

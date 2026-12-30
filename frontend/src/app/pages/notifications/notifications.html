@@ -1,391 +1,315 @@
-<!-- Notifications Page -->
 <div class="notifications-page">
-  <!-- Page Header -->
   <div class="page-header">
     <div>
       <h1>Notifications</h1>
       <p class="subtitle">Manage system alerts from the last 30 days</p>
     </div>
+
     <div class="header-actions">
-      <p-button 
-        label="Export CSV" 
-        icon="pi pi-download" 
-        severity="info" 
-        (onClick)="exportToCSV()"
+      <p-button
+        icon="pi pi-sync"
+        severity="secondary"
+        [text]="true"
+        [loading]="notificationService.loading()"
+        ariaLabel="Refresh notifications"
+        pTooltip="Refresh notifications"
+        tooltipPosition="bottom"
+        (onClick)="reload()"
+      />
+
+      <p-button
+        label="Export CSV"
+        icon="pi pi-file-excel"
+        severity="secondary"
         [disabled]="filteredNotifications().length === 0"
+        (onClick)="exportToCSV()"
       />
     </div>
   </div>
 
-  <!-- Severity Quick-Filter Chips -->
-  <div class="severity-chips-bar">
-    <button class="severity-chip error" [class.active]="selectedSeverity() === 'error'" (click)="quickFilterSeverity('error')">
-      <i class="pi pi-times-circle"></i>
-      <span class="chip-label">Error</span>
-      <span class="chip-count">{{ severityCounts().error }}</span>
+  <!-- Shares the History summary card styles in styles.scss -->
+  <div class="history-stats-grid">
+    <button type="button" class="history-stat-card" [class.active]="!selectedSeverity() && selectedReadStatus() === 'all'" (click)="showAll()">
+      <div class="hstat-icon"><i class="pi pi-bell"></i></div>
+      <div class="hstat-info">
+        <span class="hstat-value">{{ notificationService.notifications().length }}</span>
+        <span class="hstat-label">Total</span>
+      </div>
     </button>
-    <button class="severity-chip warn" [class.active]="selectedSeverity() === 'warn'" (click)="quickFilterSeverity('warn')">
-      <i class="pi pi-exclamation-triangle"></i>
-      <span class="chip-label">Warning</span>
-      <span class="chip-count">{{ severityCounts().warn }}</span>
+
+    <button type="button" class="history-stat-card" [class.active]="selectedReadStatus() === 'unread'" (click)="toggleUnread()">
+      <div class="hstat-icon"><i class="pi pi-envelope"></i></div>
+      <div class="hstat-info">
+        <span class="hstat-value">{{ unreadCount() }}</span>
+        <span class="hstat-label">Unread</span>
+      </div>
     </button>
-    <button class="severity-chip info" [class.active]="selectedSeverity() === 'info'" (click)="quickFilterSeverity('info')">
-      <i class="pi pi-info-circle"></i>
-      <span class="chip-label">Info</span>
-      <span class="chip-count">{{ severityCounts().info }}</span>
+
+    <button type="button" class="history-stat-card" [class.active]="selectedSeverity() === 'error'" (click)="quickFilterSeverity('error')">
+      <div class="hstat-icon"><i class="pi pi-times-circle"></i></div>
+      <div class="hstat-info">
+        <span class="hstat-value">{{ severityCounts().error }}</span>
+        <span class="hstat-label">Errors</span>
+      </div>
     </button>
-    <button class="severity-chip success" [class.active]="selectedSeverity() === 'success'" (click)="quickFilterSeverity('success')">
-      <i class="pi pi-check-circle"></i>
-      <span class="chip-label">Success</span>
-      <span class="chip-count">{{ severityCounts().success }}</span>
+
+    <button type="button" class="history-stat-card" [class.active]="selectedSeverity() === 'warn'" (click)="quickFilterSeverity('warn')">
+      <div class="hstat-icon"><i class="pi pi-exclamation-triangle"></i></div>
+      <div class="hstat-info">
+        <span class="hstat-value">{{ severityCounts().warn }}</span>
+        <span class="hstat-label">Warnings</span>
+      </div>
+    </button>
+
+    <button type="button" class="history-stat-card" [class.active]="selectedSeverity() === 'info'" (click)="quickFilterSeverity('info')">
+      <div class="hstat-icon"><i class="pi pi-info-circle"></i></div>
+      <div class="hstat-info">
+        <span class="hstat-value">{{ severityCounts().info }}</span>
+        <span class="hstat-label">Info</span>
+      </div>
+    </button>
+
+    <button type="button" class="history-stat-card" [class.active]="selectedSeverity() === 'success'" (click)="quickFilterSeverity('success')">
+      <div class="hstat-icon"><i class="pi pi-check-circle"></i></div>
+      <div class="hstat-info">
+        <span class="hstat-value">{{ severityCounts().success }}</span>
+        <span class="hstat-label">Success</span>
+      </div>
     </button>
   </div>
 
-  <!-- Filters Section -->
   <p-card styleClass="filters-card">
-    <ng-template #header>
-      <div class="filters-header">
-        <h3><i class="pi pi-filter"></i> Advanced Filters</h3>
-        <p-button 
-          label="Clear All" 
-          icon="pi pi-times" 
-          [text]="true"
-          severity="secondary"
-          size="small"
-          (onClick)="clearFilters()"
-        />
-      </div>
-    </ng-template>
-
-    <div class="filters-grid">
-      <!-- Search -->
-      <div class="filter-group">
-        <label>Search</label>
+    <div class="filters-inline-row">
+      <div class="search-field">
         <p-iconfield>
           <p-inputicon styleClass="pi pi-search" />
-          <input 
-            type="text" 
-            pInputText 
-            placeholder="Search by summary, detail, source..."
+          <input
+            pInputText
+            type="text"
+            class="search-input"
+            placeholder="Search notifications..."
+            aria-label="Search notifications"
             [(ngModel)]="searchTerm"
-            (input)="onFilterChange()"
+            (ngModelChange)="onFilterChange()"
           />
         </p-iconfield>
       </div>
 
-      <!-- Severity -->
-      <div class="filter-group">
-        <label>Severity</label>
-        <p-select
-          [options]="severityOptions"
-          [(ngModel)]="selectedSeverity"
-          optionLabel="label"
-          optionValue="value"
-          placeholder="All Severities"
-          (onChange)="onFilterChange()"
-          styleClass="w-full"
-        />
-      </div>
+      <p-select
+        styleClass="compact-select"
+        [options]="severityOptions"
+        [(ngModel)]="selectedSeverity"
+        optionLabel="label"
+        optionValue="value"
+        appendTo="body"
+        placeholder="All Severities"
+        ariaLabel="Severity"
+        (onChange)="onFilterChange()"
+      />
 
-      <!-- Source -->
-      <div class="filter-group">
-        <label>Source</label>
-        <p-select
-          [options]="sourceOptions()"
-          [(ngModel)]="selectedSource"
-          optionLabel="label"
-          optionValue="value"
-          placeholder="All Sources"
-          (onChange)="onFilterChange()"
-          styleClass="w-full"
-        />
-      </div>
+      <p-select
+        styleClass="compact-select"
+        [options]="sourceOptions()"
+        [(ngModel)]="selectedSource"
+        optionLabel="label"
+        optionValue="value"
+        appendTo="body"
+        placeholder="All Sources"
+        ariaLabel="Source"
+        (onChange)="onFilterChange()"
+      />
 
-      <!-- Category -->
-      <div class="filter-group">
-        <label>Category</label>
-        <p-select
-          [options]="categoryOptions()"
-          [(ngModel)]="selectedCategory"
-          optionLabel="label"
-          optionValue="value"
-          placeholder="All Categories"
-          (onChange)="onFilterChange()"
-          styleClass="w-full"
-        />
-      </div>
+      <p-select
+        styleClass="compact-select"
+        [options]="categoryOptions()"
+        [(ngModel)]="selectedCategory"
+        optionLabel="label"
+        optionValue="value"
+        appendTo="body"
+        placeholder="All Categories"
+        ariaLabel="Category"
+        (onChange)="onFilterChange()"
+      />
 
-      <!-- Read Status -->
-      <div class="filter-group">
-        <label>Status</label>
-        <p-select
-          [options]="readStatusOptions"
-          [(ngModel)]="selectedReadStatus"
-          optionLabel="label"
-          optionValue="value"
-          placeholder="All"
-          (onChange)="onFilterChange()"
-          styleClass="w-full"
-        />
-      </div>
+      <p-select
+        styleClass="compact-select"
+        [options]="readStatusOptions"
+        [(ngModel)]="selectedReadStatus"
+        optionLabel="label"
+        optionValue="value"
+        appendTo="body"
+        placeholder="All Statuses"
+        ariaLabel="Status"
+        (onChange)="onFilterChange()"
+      />
 
-      <!-- Date Range -->
-      <div class="filter-group">
-        <label>From Date</label>
-        <input 
-          type="date" 
-          pInputText 
-          [(ngModel)]="dateFromFilter"
-          (change)="onFilterChange()"
-          class="date-input"
-        />
-      </div>
+      <label class="date-field">
+        <span>From</span>
+        <input type="date" pInputText class="date-input" [(ngModel)]="dateFromFilter" (ngModelChange)="onFilterChange()" />
+      </label>
 
-      <div class="filter-group">
-        <label>To Date</label>
-        <input 
-          type="date" 
-          pInputText 
-          [(ngModel)]="dateToFilter"
-          (change)="onFilterChange()"
-          class="date-input"
-        />
-      </div>
+      <label class="date-field">
+        <span>To</span>
+        <input type="date" pInputText class="date-input" [(ngModel)]="dateToFilter" (ngModelChange)="onFilterChange()" />
+      </label>
 
-      <!-- Stats -->
-      <div class="filter-group stats">
-        <label>Results</label>
-        <div class="stats-display">
-          <span class="stat-item">
-            <strong>{{ filteredNotifications().length }}</strong>
-            <small>Total</small>
-          </span>
-          <span class="stat-item">
-            <strong>{{ filteredNotifications().filter(n => !n.read).length }}</strong>
-            <small>Unread</small>
-          </span>
-          <span class="stat-item">
-            <strong>{{ filteredNotifications().filter(n => n.severity === 'error').length }}</strong>
-            <small>Errors</small>
-          </span>
-        </div>
-      </div>
+      <p-button
+        styleClass="compact-clear-btn"
+        label="Clear Filters"
+        icon="pi pi-filter-slash"
+        severity="secondary"
+        [text]="true"
+        [disabled]="!hasActiveFilters()"
+        (onClick)="clearFilters()"
+      />
     </div>
   </p-card>
 
-  <!-- Bulk Actions -->
-  <div class="bulk-actions">
-    <span class="selection-info" *ngIf="selectedNotifications().length > 0">
-      {{ selectedNotifications().length }} selected
-    </span>
-    <div class="action-buttons">
-      <p-button 
-        label="Mark as Read" 
-        icon="pi pi-check" 
-        severity="info"
-        [text]="true"
-        size="small"
-        (onClick)="markSelectedAsRead()"
-        [disabled]="selectedNotifications().length === 0"
-      />
-      <p-button 
-        label="Delete Selected" 
-        icon="pi pi-trash" 
-        severity="danger"
-        [text]="true"
-        size="small"
-        (onClick)="deleteSelected()"
-        [disabled]="selectedNotifications().length === 0"
-      />
-      <p-button 
-        label="Clear All" 
-        icon="pi pi-times" 
-        severity="danger"
-        [text]="true"
-        size="small"
-        (onClick)="clearAllNotifications()"
-        [disabled]="filteredNotifications().length === 0"
-      />
-    </div>
-  </div>
+  <p-card styleClass="notifications-card">
+    <div class="table-topbar">
+      <div>
+        <h3>Alerts</h3>
+        <p>
+          {{ filteredNotifications().length }} of {{ notificationService.notifications().length }} shown
+          @if (selectedNotifications().length > 0) {
+            · <strong>{{ selectedNotifications().length }} selected</strong>
+          }
+        </p>
+      </div>
 
-  <!-- Notifications Table -->
-  <p-card styleClass="notifications-table-card">
+      <div class="table-actions">
+        <p-button
+          label="Mark as Read"
+          icon="pi pi-check"
+          severity="secondary"
+          [text]="true"
+          [disabled]="selectedNotifications().length === 0"
+          (onClick)="markSelectedAsRead()"
+        />
+        <p-button
+          label="Delete Selected"
+          icon="pi pi-trash"
+          severity="danger"
+          [text]="true"
+          [disabled]="selectedNotifications().length === 0"
+          (onClick)="deleteSelected()"
+        />
+        <p-button
+          label="Clear All"
+          icon="pi pi-times"
+          severity="danger"
+          [text]="true"
+          [disabled]="filteredNotifications().length === 0"
+          (onClick)="clearAllNotifications()"
+        />
+      </div>
+    </div>
+
     <p-table
       [value]="filteredNotifications()"
+      [loading]="notificationService.loading()"
       [paginator]="true"
       [rows]="rows()"
       [rowsPerPageOptions]="[10, 20, 30, 40, 50]"
-      [loading]="notificationService.loading()"
-      [globalFilterFields]="['summary', 'detail', 'source']"
       responsiveLayout="scroll"
-      styleClass="p-datatable-sm notifications-table"
-      [rowHover]="true"
+      styleClass="p-datatable-sm notifications-datatable"
       dataKey="id"
       [(selection)]="selectedNotifications"
     >
-      <!-- Checkbox Column -->
-      <p-tableHeaderCheckbox></p-tableHeaderCheckbox>
-      <p-tableCheckbox></p-tableCheckbox>
-
-      <!-- Type/Icon Column -->
       <ng-template #header>
         <tr>
-          <th style="width: 3%"></th>
-          <th style="width: 3%">
-            <p-tableHeaderCheckbox></p-tableHeaderCheckbox>
-          </th>
-          <th pSortableColumn="severity" style="width: 8%">
-            Type <p-sortIcon field="severity" />
-          </th>
-          <th style="width: 35%">Summary</th>
-          <th style="width: 12%">Source</th>
-          <th style="width: 12%">Category</th>
-          <th pSortableColumn="time" style="width: 15%">
-            Date <p-sortIcon field="time" />
-          </th>
-          <th pSortableColumn="read" style="width: 8%">
-            Status <p-sortIcon field="read" />
-          </th>
-          <th style="width: 7%">Actions</th>
+          <th class="col-expand"></th>
+          <th class="col-check"><p-tableHeaderCheckbox /></th>
+          <th class="col-type" pSortableColumn="severity">Type <p-sortIcon field="severity" /></th>
+          <th class="col-summary">Summary</th>
+          <th>Source</th>
+          <th>Category</th>
+          <th class="col-date" pSortableColumn="time">Date <p-sortIcon field="time" /></th>
+          <th class="col-status" pSortableColumn="read">Status <p-sortIcon field="read" /></th>
+          <th class="col-actions">Actions</th>
         </tr>
       </ng-template>
 
-      <!-- Table Body -->
       <ng-template #body let-notification>
-        <tr [class.unread-row]="!notification.read">
-          <!-- Expand Button -->
-          <td style="text-align: center;">
-            <p-button
-              *ngIf="notification.detail"
-              [icon]="expandedRows[notification.id] ? 'pi pi-chevron-down' : 'pi pi-chevron-right'"
-              [text]="true"
-              [rounded]="true"
-              size="small"
-              (onClick)="toggleExpanded(notification.id)"
-              pTooltip="View details"
-            />
+        <tr [class.row-unread]="!notification.read">
+          <td class="col-expand">
+            @if (notification.detail) {
+              <p-button
+                [icon]="expandedRows[notification.id] ? 'pi pi-chevron-down' : 'pi pi-chevron-right'"
+                severity="secondary"
+                [text]="true"
+                [rounded]="true"
+                size="small"
+                [ariaLabel]="expandedRows[notification.id] ? 'Hide details' : 'View details'"
+                [pTooltip]="expandedRows[notification.id] ? 'Hide details' : 'View details'"
+                (onClick)="toggleExpanded(notification.id)"
+              />
+            }
           </td>
 
-          <!-- Checkbox -->
-          <td>
-            <p-tableCheckbox [value]="notification"></p-tableCheckbox>
+          <td class="col-check"><p-tableCheckbox [value]="notification" /></td>
+
+          <td class="col-type">
+            <p-tag [value]="severityLabel(notification.severity)" [severity]="severityTag(notification.severity)" />
           </td>
 
-          <!-- Severity/Type -->
-          <td>
-            <div class="severity-badge" [style.background-color]="getSeverityColor(notification.severity) + '20'">
-              <i [class]="getSeverityIcon(notification.severity)" [style.color]="getSeverityColor(notification.severity)"></i>
-              <span class="severity-text">{{ notification.severity | titlecase }}</span>
+          <td class="col-summary">
+            <div class="summary-cell">
+              <span class="summary-title">{{ notification.summary }}</span>
+              @if (notification.detail) {
+                <span class="summary-preview">{{ notification.detail }}</span>
+              }
             </div>
           </td>
 
-          <!-- Summary -->
-          <td>
-            <div class="summary-content">
-              <p class="summary-title">{{ notification.summary }}</p>
-              <p class="summary-preview" *ngIf="notification.detail">{{ notification.detail.substring(0, 60) }}...</p>
+          <td><span class="value-pill">{{ notification.source || 'System' }}</span></td>
+          <td><span class="value-pill">{{ notification.category || 'General' }}</span></td>
+
+          <td class="col-date">
+            <div class="date-cell">
+              <span>{{ notification.time | date: 'MMM d, y' }}</span>
+              <small>{{ notification.time | date: 'h:mm a' }}</small>
             </div>
           </td>
 
-          <!-- Source -->
-          <td>
-            <p-tag [value]="notification.source || 'System'" severity="info" />
+          <td class="col-status">
+            <p-tag [value]="getReadStatus(notification.read)" [severity]="notification.read ? 'secondary' : 'warn'" />
           </td>
 
-          <!-- Category -->
-          <td>
-            <p-tag [value]="notification.category || 'General'" severity="secondary" />
-          </td>
-
-          <!-- Date -->
-          <td>
-            <span class="date-text" [pTooltip]="formatDate(notification.time)" tooltipPosition="top">
-              {{ notification.time | date: 'short' }}
-            </span>
-          </td>
-
-          <!-- Status -->
-          <td>
-            <p-tag 
-              [value]="getReadStatus(notification.read)"
-              [severity]="notification.read ? 'success' : 'warn'"
-            />
-          </td>
-
-          <!-- Actions -->
-          <td>
+          <td class="col-actions">
             <div class="action-cell">
-              <p-button
-                *ngIf="notification.actionUrl"
-                icon="pi pi-arrow-right"
-                [text]="true"
-                [rounded]="true"
-                size="small"
-                pTooltip="Open"
-                ariaLabel="Open"
-                (onClick)="open(notification)"
-              />
-              <p-button
-                *ngIf="!notification.read"
-                icon="pi pi-check"
-                severity="success"
-                [text]="true"
-                [rounded]="true"
-                size="small"
-                pTooltip="Mark as read"
-                (onClick)="markAsRead(notification)"
-              />
-              <p-button
-                icon="pi pi-trash"
-                severity="danger"
-                [text]="true"
-                [rounded]="true"
-                size="small"
-                pTooltip="Delete"
-                (onClick)="deleteNotification(notification)"
-              />
+              @if (notification.actionUrl) {
+                <p-button icon="pi pi-eye" [text]="true" [rounded]="true" size="small" pTooltip="Open" tooltipPosition="left" ariaLabel="Open" (onClick)="open(notification)" />
+              }
+              @if (!notification.read) {
+                <p-button icon="pi pi-check" severity="secondary" [text]="true" [rounded]="true" size="small" pTooltip="Mark as read" tooltipPosition="left" ariaLabel="Mark as read" (onClick)="markAsRead(notification)" />
+              }
+              <p-button icon="pi pi-trash" severity="danger" [text]="true" [rounded]="true" size="small" pTooltip="Delete" tooltipPosition="left" ariaLabel="Delete" (onClick)="deleteNotification(notification)" />
             </div>
           </td>
         </tr>
 
-        <!-- Expandable Detail Row -->
-        <tr *ngIf="expandedRows[notification.id]" class="detail-row">
-          <td colspan="9">
-            <div class="detail-content">
-              <div class="detail-grid">
-                <div class="detail-item">
-                  <span class="detail-label">Full Summary</span>
-                  <p class="detail-value">{{ notification.summary }}</p>
-                </div>
-                <div class="detail-item">
-                  <span class="detail-label">Description</span>
-                  <p class="detail-value">{{ notification.detail }}</p>
-                </div>
-                <div class="detail-item">
-                  <span class="detail-label">Notification Details</span>
-                  <div class="detail-meta">
-                    <span><strong>Source:</strong> {{ notification.source || 'System' }}</span>
-                    <span><strong>Category:</strong> {{ notification.category || 'General' }}</span>
-                    <span><strong>Severity:</strong> {{ notification.severity | titlecase }}</span>
-                    <span><strong>Status:</strong> {{ getReadStatus(notification.read) }}</span>
-                    <span><strong>Created:</strong> {{ formatDate(notification.time) }}</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </td>
-        </tr>
+        @if (expandedRows[notification.id]) {
+          <tr class="detail-row">
+            <td colspan="9">
+              <span class="detail-label">Details</span>
+              <p>{{ notification.detail }}</p>
+              <small>Created {{ formatDate(notification.time) }}</small>
+            </td>
+          </tr>
+        }
       </ng-template>
 
-      <!-- Empty Message -->
       <ng-template #emptymessage>
         <tr>
           <td colspan="9" class="empty-row">
             <div class="empty-state">
               <i class="pi pi-bell-slash"></i>
-              <p>No notifications found</p>
-              <p class="empty-subtitle">Try adjusting your filters or check back later</p>
+              <h3>No notifications found</h3>
+              <p>{{ hasActiveFilters() ? 'Try clearing one or more filters to broaden results.' : 'There are no alerts from the last 30 days.' }}</p>
+              @if (hasActiveFilters()) {
+                <p-button label="Clear Filters" icon="pi pi-filter-slash" [text]="true" (onClick)="clearFilters()" />
+              }
             </div>
           </td>
         </tr>
@@ -393,5 +317,3 @@
     </p-table>
   </p-card>
 </div>
-
-<!-- Confirm Dialog -->

@@ -11,7 +11,6 @@ import { TagModule } from 'primeng/tag';
 import { TooltipModule } from 'primeng/tooltip';
 import { IconFieldModule } from 'primeng/iconfield';
 import { InputIconModule } from 'primeng/inputicon';
-import { DatePickerModule } from 'primeng/datepicker';
 import { MessageService } from 'primeng/api';
 import { AlertOverlayService } from '../../services/alert-overlay.service';
 
@@ -32,7 +31,6 @@ import { NotificationService, AppNotification } from '../../services/notificatio
     TooltipModule,
     IconFieldModule,
     InputIconModule,
-    DatePickerModule,
   ],
   templateUrl: './notifications.html',
   styleUrl: './notifications.scss',
@@ -49,13 +47,21 @@ export class Notifications implements OnInit {
   selectedSource = signal<string | undefined>(undefined);
   selectedCategory = signal<string | undefined>(undefined);
   selectedReadStatus = signal<'all' | 'read' | 'unread'>('all');
-  dateFromFilter = signal<Date | undefined>(undefined);
-  dateToFilter = signal<Date | undefined>(undefined);
+  // Date inputs give text such as 2026-12-29, or an empty value.
+  dateFromFilter = signal('');
+  dateToFilter = signal('');
 
   // Pagination
   rows = signal(10);
 
-  // Severity counts for quick filter chips
+  unreadCount = computed(() => this.notificationService.notifications().filter(n => !n.read).length);
+
+  hasActiveFilters = computed(() =>
+    !!(this.searchTerm() || this.selectedSeverity() || this.selectedSource() || this.selectedCategory()
+      || this.selectedReadStatus() !== 'all' || this.dateFromFilter() || this.dateToFilter())
+  );
+
+  // Severity counts for the summary cards
   severityCounts = computed(() => {
     const all = this.notificationService.notifications();
     return {
@@ -76,7 +82,7 @@ export class Notifications implements OnInit {
   ];
 
   readStatusOptions = [
-    { label: 'All', value: 'all' },
+    { label: 'All Statuses', value: 'all' },
     { label: 'Unread', value: 'unread' },
     { label: 'Read', value: 'read' },
   ];
@@ -111,6 +117,21 @@ export class Notifications implements OnInit {
     this.notificationService.load(30);
   }
 
+  reload() {
+    this.notificationService.load(30, true);
+  }
+
+  showAll() {
+    this.selectedSeverity.set(undefined);
+    this.selectedReadStatus.set('all');
+    this.applyFilters();
+  }
+
+  toggleUnread() {
+    this.selectedReadStatus.set(this.selectedReadStatus() === 'unread' ? 'all' : 'unread');
+    this.applyFilters();
+  }
+
   quickFilterSeverity(severity: string | undefined) {
     if (this.selectedSeverity() === severity) {
       this.selectedSeverity.set(undefined);
@@ -127,10 +148,10 @@ export class Notifications implements OnInit {
       category: this.selectedCategory(),
       readStatus: this.selectedReadStatus(),
       searchTerm: this.searchTerm(),
-      dateRange: this.dateFromFilter() && this.dateToFilter()
+      dateRange: this.dateFromFilter() || this.dateToFilter()
         ? {
-            start: this.dateFromFilter()!,
-            end: this.dateToFilter()!,
+            start: new Date(`${this.dateFromFilter() || '1970-01-01'}T00:00:00`),
+            end: this.dateToFilter() ? new Date(`${this.dateToFilter()}T23:59:59.999`) : new Date(),
           }
         : undefined,
     };
@@ -154,18 +175,18 @@ export class Notifications implements OnInit {
     this.selectedSource.set(undefined);
     this.selectedCategory.set(undefined);
     this.selectedReadStatus.set('all');
-    this.dateFromFilter.set(undefined);
-    this.dateToFilter.set(undefined);
+    this.dateFromFilter.set('');
+    this.dateToFilter.set('');
     this.applyFilters();
     this.messageService.add({ severity: 'info', summary: 'Filters Cleared', life: 2000 });
   }
 
-  getSeverityIcon(severity: string): string {
-    return this.notificationService.getSeverityIcon(severity);
+  severityLabel(severity: AppNotification['severity']): string {
+    return severity === 'warn' ? 'Warning' : severity.charAt(0).toUpperCase() + severity.slice(1);
   }
 
-  getSeverityColor(severity: string): string {
-    return this.notificationService.getSeverityColor(severity);
+  severityTag(severity: AppNotification['severity']): 'success' | 'info' | 'warn' | 'danger' {
+    return severity === 'error' ? 'danger' : severity;
   }
 
   toggleExpanded(notifId: string) {
