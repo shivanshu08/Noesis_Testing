@@ -1,0 +1,146 @@
+:host {
+  position: fixed;
+  inset: 0;
+  z-index: 99999;
+  display: grid;
+  place-items: center;
+  overflow-y: auto;
+  padding: 16px;
+  background: rgb(15 23 42 / 0.5);
+}
+
+.window {
+  width: min(560px, 100%);
+  padding: 20px;
+  border: 1px solid var(--noesis-border);
+  border-radius: 12px;
+  background: var(--noesis-surface);
+  box-shadow: 0 24px 70px rgb(0 0 0 / 0.28);
+  color: var(--noesis-text);
+}
+
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+h2 {
+  font-size: 1.25rem;
+  font-weight: 700;
+}
+
+p {
+  margin: 14px 0;
+  font-size: 0.95rem;
+  line-height: 1.45;
+}
+
+form {
+  display: grid;
+}
+
+label {
+  margin-bottom: 6px;
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+
+.required,
+.error {
+  color: var(--noesis-danger);
+}
+
+.error {
+  margin: 0 0 14px;
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+
+input {
+  width: 100%;
+  height: 40px;
+  margin-bottom: 14px;
+  padding: 0 12px;
+  border: 1px solid var(--noesis-border);
+  border-radius: 8px;
+  background: var(--noesis-surface);
+  color: var(--noesis-text);
+  font-size: 0.95rem;
+
+  &[readonly] {
+    background: color-mix(in srgb, var(--noesis-text) 10%, var(--noesis-surface));
+    color: var(--noesis-text-secondary);
+  }
+
+  &[aria-invalid='true'] {
+    border-color: var(--noesis-danger);
+  }
+}
+
+input:focus-visible,
+button:focus-visible {
+  outline: 2px solid var(--noesis-primary);
+  outline-offset: 1px;
+}
+
+.password {
+  position: relative;
+
+  input {
+    padding-right: 44px;
+  }
+
+  button {
+    position: absolute;
+    top: 0;
+    right: 0;
+    width: 40px;
+    height: 40px;
+  }
+}
+
+.password button,
+.close {
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--noesis-text-secondary);
+  cursor: pointer;
+}
+
+.close {
+  width: 34px;
+  height: 34px;
+}
+
+footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+
+  button {
+    height: 42px;
+    padding: 0 16px;
+    border: 0;
+    border-radius: 8px;
+    color: #fff;
+    font-size: 0.95rem;
+    font-weight: 650;
+    cursor: pointer;
+
+    &:disabled {
+      opacity: 0.55;
+      cursor: default;
+    }
+  }
+}
+
+.logout {
+  background: #d93f3f;
+}
+
+.login {
+  background: var(--noesis-primary);
+}

@@ -1,54 +1,30 @@
 import { Injectable, computed, signal } from '@angular/core';
-import { Subject } from 'rxjs';
+import { Observable, Subject, take } from 'rxjs';
 
-/**
- * Centralized session management service.
- * Handles session timeout detection, re-login dialog state, and
- * prevents duplicate session-expired alerts from flooding the UI.
- */
+/** State of the "Session Idle" window, and the runs that keep a session alive. */
 @Injectable({ providedIn: 'root' })
 export class SessionService {
-  /** Whether the session timeout alert banner/dialog is currently visible */
-  readonly showTimeoutAlert = signal(false);
-  readonly timedOutUsername = signal('');
-  readonly timedOutAt = signal<Date | null>(null);
+  /** The session has ended. The window asks for the password on the page the user is on. */
+  readonly ended = signal(false);
+  /** The page was opened with an ended session, so its content waits for the sign-in. */
+  readonly pageHeld = signal(false);
+  private readonly answered = new Subject<boolean>();
   readonly executionTimeoutHoldCount = signal(0);
   readonly isExecutionInProgress = computed(() => this.executionTimeoutHoldCount() > 0);
   readonly executionActivityChanged = new Subject<boolean>();
 
-  /** Prevents duplicate triggers while a timeout is already being handled */
-  private _handling = false;
   private readonly executionTimeoutHolds = new Set<string>();
 
-  /**
-   * Triggers the session timeout flow:
-   * - Shows the re-login dialog
-   * - Keeps the last username available for the prompt
-   * - Returns a boolean indicating if this was a fresh trigger (not duplicate)
-   */
-  triggerSessionTimeout(username = ''): boolean {
-    if (this._handling) return false; // Prevent duplicate alerts
-    this._handling = true;
-    this.timedOutUsername.set(username);
-    this.timedOutAt.set(new Date());
-    this.showTimeoutAlert.set(true);
-
-    return true;
+  /** Emits once: true after signing in again, false after logging out. */
+  whenAnswered(): Observable<boolean> {
+    return this.answered.pipe(take(1));
   }
 
-  /** Dismiss the alert/dialog after the user has re-authenticated or cancelled */
-  dismissAlert(): void {
-    this.showTimeoutAlert.set(false);
-    this._handling = false;
-    this.timedOutUsername.set('');
-    this.timedOutAt.set(null);
-  }
-
-  reset(): void {
-    this.showTimeoutAlert.set(false);
-    this._handling = false;
-    this.timedOutUsername.set('');
-    this.timedOutAt.set(null);
+  /** Closes the window and tells the waiting requests how to go on. */
+  answer(signedIn: boolean): void {
+    this.ended.set(false);
+    if (signedIn) this.pageHeld.set(false);
+    this.answered.next(signedIn);
   }
 
   holdExecutionTimeout(key: string): void {

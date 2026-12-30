@@ -1,0 +1,36 @@
+<section class="window" role="alertdialog" aria-modal="true" aria-labelledby="session-idle-title" aria-describedby="session-idle-text" (keydown)="$event.stopPropagation()">
+  <header>
+    <h2 id="session-idle-title">Session Idle</h2>
+    <button type="button" class="close" aria-label="Log out" title="Log out" [disabled]="loading()" (click)="auth.logout()"><i class="pi pi-times"></i></button>
+  </header>
+  <p id="session-idle-text">Your session has ended. Please log in again to continue where you left off.</p>
+
+  <form (ngSubmit)="submit()">
+    <label for="session-idle-username">Username</label>
+    <input id="session-idle-username" name="username" type="text" autocomplete="username" readonly [value]="auth.user()?.username" />
+
+    <label for="session-idle-password">Password <span class="required" aria-hidden="true">*</span></label>
+    <div class="password">
+      <input #passwordField id="session-idle-password" name="password" autocomplete="current-password" required [type]="passwordVisible() ? 'text' : 'password'"
+        [attr.aria-invalid]="!!error()" [attr.aria-describedby]="error() ? 'session-idle-error' : null" [(ngModel)]="password" />
+      <button type="button" [attr.aria-label]="passwordVisible() ? 'Hide password' : 'Show password'" (click)="passwordVisible.set(!passwordVisible())">
+        <i class="pi" [class.pi-eye]="!passwordVisible()" [class.pi-eye-slash]="passwordVisible()"></i>
+      </button>
+    </div>
+
+    @if (codeRequired()) {
+      <label for="session-idle-code">Authenticator code <span class="required" aria-hidden="true">*</span></label>
+      <input id="session-idle-code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="6-digit code" required [(ngModel)]="code" />
+    }
+
+    <label for="session-idle-application">Application</label>
+    <input id="session-idle-application" name="application" type="text" readonly [value]="application" />
+
+    @if (error()) { <p class="error" id="session-idle-error" role="alert">{{ error() }}</p> }
+
+    <footer>
+      <button type="button" class="logout" [disabled]="loading()" (click)="auth.logout()">Logout</button>
+      <button type="submit" class="login" [disabled]="!canSubmit()">{{ loading() ? 'Logging in…' : 'Log in' }}</button>
+    </footer>
+  </form>
+</section>

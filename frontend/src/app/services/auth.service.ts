@@ -1,11 +1,17 @@
 import { Injectable, signal, computed, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { Router } from '@angular/router';
-import { Observable, tap, catchError, throwError } from 'rxjs';
+import { Observable, finalize, tap } from 'rxjs';
 import { environment } from '../../environments/environment';
 import { User, LoginRequest, LoginResponse, PlatformId } from '../models/interfaces';
 import { SessionService } from './session.service';
 import { backgroundRequest } from './loading.service';
+
+interface TokenPayload {
+  exp: number;
+  platform?: PlatformId;
+  environment?: string;
+}
 
 @Injectable({ providedIn: 'root' })
 export class AuthService {
@@ -14,11 +20,10 @@ export class AuthService {
   private readonly userKey = 'noesis_user';
   private readonly sessionService = inject(SessionService);
   private readonly sessionRenewalLeadMs = 60000;
-  private readonly activeRenewalRetryMs = 30000;
+  private readonly activeRenewalRetryMs = 20000;
   private sessionExpiryTimer: ReturnType<typeof setTimeout> | null = null;
-  private suppressSessionErrorsUntil = 0;
-  private sessionExpiryDeferredForExecution = false;
   private renewingSession = false;
+  private lastPayload: TokenPayload | null = null;
 
   private currentUser = signal<User | null>(this.loadValidUser());
   readonly user = this.currentUser.asReadonly();
@@ -38,42 +43,50 @@ export class AuthService {
   readonly assignedScriptCount = computed(() => this.currentUser()?.assignedScriptCount ?? null);
 
   constructor(private http: HttpClient, private router: Router) {
+    if (this.currentUser() && !this.hasValidToken()) {
+      this.sessionService.pageHeld.set(true);
+      this.sessionService.ended.set(true);
+    }
     this.scheduleSessionExpiry();
-    this.sessionService.executionActivityChanged.subscribe((active) => {
-      if (active) {
-        this.scheduleSessionExpiry();
-        return;
-      }
-      if (this.sessionExpiryDeferredForExecution) {
-        this.sessionExpiryDeferredForExecution = false;
-        this.sessionExpired();
-        return;
-      }
-      this.scheduleSessionExpiry();
+    this.sessionService.executionActivityChanged.subscribe(() => this.scheduleSessionExpiry());
+    window.addEventListener('storage', event => {
+      if (event.key === this.tokenKey || event.key === null) this.sessionChangedInAnotherTab();
     });
   }
 
   login(credentials: LoginRequest): Observable<LoginResponse> {
     return this.http.post<LoginResponse>(`${this.apiUrl}/login`, credentials).pipe(
       tap(response => {
-        localStorage.setItem(this.tokenKey, response.token);
+        // The user first: other tabs read both when the token changes.
         localStorage.setItem(this.userKey, JSON.stringify(response.user));
+        localStorage.setItem(this.tokenKey, response.token);
         this.currentUser.set(response.user);
-        this.sessionService.reset();
+        this.sessionService.answer(true);
         this.scheduleSessionExpiry();
-      }),
-      catchError(err => throwError(() => err))
+      })
     );
   }
 
+  /** Signs in again in the same application, so that the role and the page stay the same. */
+  resume(password: string, mfaCode?: string): Observable<LoginResponse> {
+    const { platform, environment } = this.sessionContext();
+    return this.login({ username: this.currentUser()?.username ?? '', password, platform, environment, mfaCode });
+  }
+
+  /** The application and environment of the current or ended session. */
+  sessionContext(): { platform?: PlatformId; environment?: string } {
+    const payload = this.readToken(localStorage.getItem(this.tokenKey)) ?? this.lastPayload;
+    return { platform: payload?.platform || undefined, environment: payload?.environment || undefined };
+  }
+
   applyContextToken(token: string, role: string): void {
-    localStorage.setItem(this.tokenKey, token);
     const user = this.currentUser();
     if (user) {
       const updated = {...user, role, accountRole: user.accountRole ?? user.role};
       this.currentUser.set(updated);
       localStorage.setItem(this.userKey, JSON.stringify(updated));
     }
+    localStorage.setItem(this.tokenKey, token);
     this.scheduleSessionExpiry();
   }
 
@@ -84,12 +97,12 @@ export class AuthService {
     this.currentUser.set(updated);
     localStorage.setItem(this.userKey, JSON.stringify(updated));
   }
+
   logout(): void {
-    this.suppressSessionErrorsUntil = Date.now() + 5000;
     this.clearLocalSession();
+    this.sessionService.answer(false);
     this.sessionService.clearExecutionTimeoutHolds();
-    this.sessionService.reset();
-    this.router.navigate(['/']);
+    void this.router.navigate(['/']).finally(() => this.sessionService.pageHeld.set(false));
   }
 
   renewSession(): Observable<{ token: string }> {
@@ -101,14 +114,6 @@ export class AuthService {
     );
   }
 
-  cancelTimedOutSession(): void {
-    this.suppressSessionErrorsUntil = Date.now() + 5000;
-    this.clearLocalSession();
-    this.sessionService.clearExecutionTimeoutHolds();
-    this.sessionService.reset();
-    this.router.navigate(['/']);
-  }
-
   private clearLocalSession(): void {
     this.clearSessionExpiryTimer();
     localStorage.removeItem(this.tokenKey);
@@ -117,36 +122,23 @@ export class AuthService {
   }
 
   /**
-   * Handles session expiration (401 from server).
-   * Shows a blocking re-login prompt without redirecting away from the current page.
+   * Opens the sign-in window on the current page. The ended token stays stored, so that a refresh returns to the same page.
+   * Another tab may have renewed the session in the meantime. Then there is nothing to do, unless the server refused that token.
    */
-  sessionExpired(): void {
-    if (this.sessionService.isExecutionInProgress()) {
-      this.deferSessionExpiryForExecution();
+  sessionExpired(refusedToken?: string | null): void {
+    const token = localStorage.getItem(this.tokenKey);
+    if (!this.currentUser() || this.sessionService.ended()) return;
+    if (this.hasValidToken() && token !== refusedToken) {
+      this.scheduleSessionExpiry();
       return;
     }
-
-    // Only proceed if this is a fresh timeout (no duplicate alerts)
-    const username = this.currentUser()?.username || this.loadStoredUsername();
-    if (!this.sessionService.triggerSessionTimeout(username)) return;
-
-    localStorage.removeItem(this.tokenKey);
     this.clearSessionExpiryTimer();
+    this.sessionService.ended.set(true);
   }
 
-  handleSessionError(): void {
-    if (!this.shouldHandleSessionError()) return;
-    this.sessionExpired();
-  }
-
+  /** The token for a request, or null when the session has ended. */
   getToken(): string | null {
-    const token = localStorage.getItem(this.tokenKey);
-    if (!token) return null;
-    if (this.isTokenExpired(token)) {
-      this.sessionExpired();
-      return this.sessionService.isExecutionInProgress() ? token : null;
-    }
-    return token;
+    return this.hasValidToken() && !this.sessionService.ended() ? localStorage.getItem(this.tokenKey) : null;
   }
 
   setupMfa(): Observable<{secret:string;otpauthUri:string}> { return this.http.post<{secret:string;otpauthUri:string}>(`${this.apiUrl}/mfa/setup`, {}); }
@@ -169,36 +161,46 @@ export class AuthService {
     );
   }
 
+  /** The signed-in user. After the session has ended the user stays known, except on pages that need no sign-in. */
   private loadValidUser(): User | null {
     const token = localStorage.getItem(this.tokenKey);
-    if (!token || this.isTokenExpired(token)) {
-      localStorage.removeItem(this.tokenKey);
-      localStorage.removeItem(this.userKey);
-      return null;
-    }
-    const stored = localStorage.getItem(this.userKey);
-    if (stored) {
-      try { return JSON.parse(stored); } catch { return null; }
-    }
+    const user = this.storedUser();
+    const publicPage = /^\/($|login|account-setup)/.test(window.location.pathname);
+    if (user && this.readToken(token) && (this.hasValidToken() || !publicPage)) return user;
+    localStorage.removeItem(this.tokenKey);
+    localStorage.removeItem(this.userKey);
     return null;
   }
 
-  private loadStoredUsername(): string {
-    const stored = localStorage.getItem(this.userKey);
-    if (!stored) return '';
+  private storedUser(): User | null {
     try {
-      const user = JSON.parse(stored) as Partial<User>;
-      return typeof user.username === 'string' ? user.username : '';
+      const user = JSON.parse(localStorage.getItem(this.userKey) || 'null') as User | null;
+      return user?.username ? user : null;
     } catch {
-      return '';
+      return null;
     }
+  }
+
+  private sessionChangedInAnotherTab(): void {
+    const user = this.currentUser();
+    if (!user) return;
+    if (!this.hasValidToken()) {
+      this.sessionExpired();
+      return;
+    }
+    const stored = this.storedUser();
+    if (stored?.id !== user.id) return;
+    this.currentUser.set(stored);
+    if (this.sessionService.ended()) this.sessionService.answer(true);
+    this.scheduleSessionExpiry();
   }
 
   private scheduleSessionExpiry(): void {
     this.clearSessionExpiryTimer();
     const token = localStorage.getItem(this.tokenKey);
+    this.lastPayload = this.readToken(token) ?? this.lastPayload;
     const expiresAt = token ? this.getTokenExpiryMs(token) : null;
-    if (!expiresAt) return;
+    if (!expiresAt || !this.currentUser() || this.sessionService.ended()) return;
 
     const delay = expiresAt - Date.now();
     if (delay <= 0) {
@@ -206,9 +208,9 @@ export class AuthService {
       return;
     }
 
+    // A session is renewed shortly before its end while a run is active.
     if (this.sessionService.isExecutionInProgress()) {
-      const renewalDelay = Math.max(1000, delay - this.sessionRenewalLeadMs);
-      this.sessionExpiryTimer = setTimeout(() => this.renewActiveExecutionSession(), renewalDelay);
+      this.sessionExpiryTimer = setTimeout(() => this.renewActiveExecutionSession(), Math.max(1000, delay - this.sessionRenewalLeadMs));
       return;
     }
 
@@ -216,41 +218,21 @@ export class AuthService {
   }
 
   private renewActiveExecutionSession(): void {
-    if (!this.sessionService.isExecutionInProgress()) {
+    if (!this.sessionService.isExecutionInProgress() || !this.hasValidToken()) {
       this.scheduleSessionExpiry();
       return;
     }
     if (this.renewingSession) return;
 
-    const token = localStorage.getItem(this.tokenKey);
-    if (!token || this.isTokenExpired(token)) {
-      this.deferSessionExpiryForExecution();
-      return;
-    }
-
     this.renewingSession = true;
-    this.renewSession().subscribe({
-      next: () => {
-        this.renewingSession = false;
-      },
+    this.renewSession().pipe(finalize(() => this.renewingSession = false)).subscribe({
       error: () => {
-        this.renewingSession = false;
-        this.deferSessionExpiryForExecution();
+        if (this.sessionService.ended()) return;
+        const remaining = Math.max(0, (this.getTokenExpiryMs(localStorage.getItem(this.tokenKey) ?? '') ?? 0) - Date.now());
+        this.clearSessionExpiryTimer();
+        this.sessionExpiryTimer = setTimeout(() => this.renewActiveExecutionSession(), Math.min(this.activeRenewalRetryMs, remaining));
       },
     });
-  }
-
-  private deferSessionExpiryForExecution(): void {
-    this.sessionExpiryDeferredForExecution = true;
-    this.clearSessionExpiryTimer();
-    this.sessionExpiryTimer = setTimeout(() => {
-      if (this.sessionService.isExecutionInProgress()) {
-        this.renewActiveExecutionSession();
-        return;
-      }
-      this.sessionExpiryDeferredForExecution = false;
-      this.sessionExpired();
-    }, this.activeRenewalRetryMs);
   }
 
   private clearSessionExpiryTimer(): void {
@@ -260,21 +242,19 @@ export class AuthService {
     }
   }
 
-  private shouldHandleSessionError(): boolean {
-    if (Date.now() < this.suppressSessionErrorsUntil) return false;
-    return !!localStorage.getItem(this.tokenKey) || !!this.currentUser();
-  }
-
-  private isTokenExpired(token: string): boolean {
-    const expiresAt = this.getTokenExpiryMs(token);
-    return !expiresAt || expiresAt <= Date.now();
+  private hasValidToken(): boolean {
+    const token = localStorage.getItem(this.tokenKey);
+    return !!token && (this.getTokenExpiryMs(token) ?? 0) > Date.now();
   }
 
   private getTokenExpiryMs(token: string): number | null {
+    const exp = Number(this.readToken(token)?.exp);
+    return Number.isFinite(exp) ? exp * 1000 : null;
+  }
+
+  private readToken(token: string | null): TokenPayload | null {
     try {
-      const payload = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
-      const exp = Number(payload.exp);
-      return Number.isFinite(exp) ? exp * 1000 : null;
+      return JSON.parse(atob(token!.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
     } catch {
       return null;
     }
